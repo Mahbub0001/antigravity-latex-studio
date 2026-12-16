@@ -9,42 +9,22 @@ import re
 from pathlib import Path
 import pypdfium2 as pdfium
 
-SCRIPTS_DIR = Path(__file__).parent
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
 
-def get_projects_root() -> Path:
-    if os.environ.get("LATEX_STUDIO_PROJECTS_DIR"):
-        p = Path(os.environ["LATEX_STUDIO_PROJECTS_DIR"])
-        p.mkdir(parents=True, exist_ok=True)
-        return p
-    cwd = Path.cwd()
-    if (cwd / "projects").exists():
-        return cwd / "projects"
-    cand = cwd / "projects"
-    cand.mkdir(parents=True, exist_ok=True)
-    return cand
-
-PROJECTS_ROOT = get_projects_root()
+import runtime_utils
 
 def get_downloads_dir() -> Path:
-    if os.name == "nt":
-        try:
-            import winreg
-            sub_key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub_key) as key:
-                val, _ = winreg.QueryValueEx(key, "{374DE290-123F-4565-9164-39C4925E467B}")
-                p = Path(os.path.expandvars(val))
-                if p.exists():
-                    return p
-        except Exception:
-            pass
-    dl = Path.home() / "Downloads"
-    dl.mkdir(parents=True, exist_ok=True)
-    return dl
+    return runtime_utils.get_downloads_folders()[0]
 
-def build(project_id: str = None, output_path: Path = None):
-    # Detect all available projects
+def build(project_id: str = None, output_path: Path = None, workspace_dir: Path = None):
+    ws = workspace_dir or Path.cwd()
+    runtime_utils.register_workspace_dir(ws)
+
+    # Detect all available projects across workspace and plugin roots
     projects = []
-    for p in PROJECTS_ROOT.iterdir():
+    for p in runtime_utils.list_all_project_dirs(extra_dir=ws):
         if p.is_dir() and not p.name.startswith("."):
             tex_file = p / "main.tex"
             pdf_file = p / "main.pdf"
@@ -97,20 +77,18 @@ def build(project_id: str = None, output_path: Path = None):
             
     projects.sort(key=lambda x: x["updated_at"], reverse=True)
 
-    # Determine default project
+    # Determine default project (most recently updated if unspecified)
     if not project_id:
-        if any(p["id"] == "bangla_trimodal_sentiment" for p in projects):
-            project_id = "bangla_trimodal_sentiment"
-        elif any(p["id"] == "bengali_sentiment_7class" for p in projects):
-            project_id = "bengali_sentiment_7class"
-        elif any(p["id"] == "neural_schrodinger_bridges" for p in projects):
-            project_id = "neural_schrodinger_bridges"
-        elif projects:
+        if projects:
             project_id = projects[0]["id"]
         else:
             project_id = "default_project"
 
-    p_dir = PROJECTS_ROOT / project_id
+    p_dir = runtime_utils.find_project_dir(project_id, extra_dir=ws)
+    if not p_dir:
+        p_dir = runtime_utils.get_default_creation_root(extra_dir=ws) / project_id
+
+    api_base_url = runtime_utils.get_preferred_api_url()
     tex_path = p_dir / "main.tex"
     tex_code = ""
     if tex_path.exists():
@@ -683,7 +661,12 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
   </div>
 
   <script>
-    const API_BASE = "http://127.0.0.1:7357";
+    const FALLBACK_API_BASE = __API_BASE__;
+    const CANDIDATE_PORTS = [17357, 17358, 17359, 27357, 27358, 37357, 47357, 8757, 7357];
+    let API_BASE = window.location.protocol.startsWith('http') ? window.location.origin : FALLBACK_API_BASE;
+    let pageObserver = null;
+    let pageRenderGeneration = 0;
+
     let currentProjectId = __CURRENT_PROJ_ID__;
     let projectsList = __PROJECTS_LIST__;
     let currentPdfBase64 = __PDF_BASE64__;
@@ -706,6 +689,40 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       "references.bib": __REF_BIB__
     };
 
+    async function checkApiUrl(baseUrl) {
+      try {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 500);
+        const res = await fetch(`${baseUrl}/api/health`, { signal: ctrl.signal });
+        clearTimeout(tid);
+        if (res.ok) {
+          const data = await res.json();
+          return data && data.status === 'ok';
+        }
+      } catch (e) {}
+      return false;
+    }
+
+    async function resolveApiBase() {
+      if (window.location.protocol.startsWith('http')) {
+        API_BASE = window.location.origin;
+        initPdfWorker();
+        return API_BASE;
+      }
+      if (await checkApiUrl(API_BASE)) return API_BASE;
+      const checks = CANDIDATE_PORTS.map(async (p) => {
+        const url = `http://127.0.0.1:${p}`;
+        return (await checkApiUrl(url)) ? url : null;
+      });
+      const results = await Promise.all(checks);
+      const found = results.find(Boolean);
+      if (found) {
+        API_BASE = found;
+        initPdfWorker();
+      }
+      return API_BASE;
+    }
+
     function initPdfWorker() {
       if (typeof pdfjsLib === 'undefined') return;
       if (window.pdfWorkerBlobUrl) {
@@ -718,10 +735,10 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
           window.pdfWorkerBlobUrl = URL.createObjectURL(blob);
           pdfjsLib.GlobalWorkerOptions.workerSrc = window.pdfWorkerBlobUrl;
         } else {
-          pdfjsLib.GlobalWorkerOptions.workerSrc = 'http://127.0.0.1:7357/static/pdf.worker.min.js';
+          pdfjsLib.GlobalWorkerOptions.workerSrc = `${API_BASE}/static/pdf.worker.min.js`;
         }
       } catch (e) {
-        pdfjsLib.GlobalWorkerOptions.workerSrc = 'http://127.0.0.1:7357/static/pdf.worker.min.js';
+        pdfjsLib.GlobalWorkerOptions.workerSrc = `${API_BASE}/static/pdf.worker.min.js`;
       }
     }
 
@@ -732,12 +749,13 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       initPdfWorker();
       setExactZoom(100);
 
-      // Render initial PDF with selectable text
+      // Render embedded PDF immediately while resolving live backend
       if (currentPdfBase64) {
-        await renderPdfFromBase64(currentPdfBase64);
+        renderPdfFromBase64(currentPdfBase64);
       }
 
-      // 2. Start heartbeat loop to keep backend alive
+      // 2. Resolve live backend API URL & start heartbeat loop
+      await resolveApiBase();
       startHeartbeatLoop();
 
       // 3. Inspect URL query params
@@ -748,13 +766,21 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       // 4. Fetch live projects list from API
       await fetchProjectsList();
 
-      // 5. Determine initial view
+      // 5. Determine initial view & ensure live project sync
       if (urlView === 'projects' || urlView === 'dashboard') {
         showProjectsDashboard();
       } else if (urlProject) {
-        await switchToStudioView(urlProject);
+        await switchProject(urlProject);
+        switchToStudioView(urlProject);
       } else {
-        switchToStudioView(currentProjectId);
+        let targetProj = currentProjectId;
+        if (!projectsList.some(p => p.id === targetProj) && projectsList.length > 0) {
+          targetProj = projectsList[0].id;
+        }
+        if (targetProj && (!currentPdfBase64 || targetProj !== currentProjectId || window.location.protocol.startsWith('http'))) {
+          await switchProject(targetProj);
+        }
+        switchToStudioView(targetProj);
       }
 
       // Keyboard shortcuts
@@ -1171,95 +1197,148 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       }
     }
 
+    async function renderSinglePage(pageNum, targetWidth, gen) {
+      if (!currentPdfDoc || gen !== pageRenderGeneration) return;
+      const container = document.getElementById(`page-container-${pageNum}`);
+      if (!container) return;
+      if (container.dataset.renderedZoom === String(currentZoom) && container.dataset.renderedGen === String(gen)) return;
+      if (container.dataset.rendering === '1') return;
+
+      container.dataset.rendering = '1';
+      try {
+        const page = await currentPdfDoc.getPage(pageNum);
+        if (gen !== pageRenderGeneration) return;
+
+        const wrapper = container.querySelector('.page-wrapper');
+        const canvas = container.querySelector('.pdf-canvas');
+        const textLayerDiv = container.querySelector('.textLayer');
+
+        const unscaledViewport = page.getViewport({ scale: 1 });
+        const scale = targetWidth / unscaledViewport.width;
+        const dpr = window.devicePixelRatio || 1.5;
+
+        const displayWidth = targetWidth;
+        const displayHeight = Math.round(unscaledViewport.height * scale);
+
+        wrapper.style.width = displayWidth + 'px';
+        wrapper.style.height = displayHeight + 'px';
+
+        canvas.width = Math.round(displayWidth * dpr);
+        canvas.height = Math.round(displayHeight * dpr);
+        canvas.style.width = displayWidth + 'px';
+        canvas.style.height = displayHeight + 'px';
+
+        const ctx = canvas.getContext('2d');
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+        await page.render({
+          canvasContext: ctx,
+          viewport: page.getViewport({ scale: scale * dpr })
+        }).promise;
+
+        if (gen !== pageRenderGeneration) return;
+
+        const textViewport = page.getViewport({ scale: scale });
+        textLayerDiv.innerHTML = '';
+        textLayerDiv.style.width = displayWidth + 'px';
+        textLayerDiv.style.height = displayHeight + 'px';
+        textLayerDiv.style.setProperty('--scale-factor', textViewport.scale);
+
+        const textContent = await page.getTextContent();
+        if (gen !== pageRenderGeneration) return;
+
+        await pdfjsLib.renderTextLayer({
+          textContentSource: textContent,
+          container: textLayerDiv,
+          viewport: textViewport
+        }).promise;
+
+        container.dataset.renderedZoom = String(currentZoom);
+        container.dataset.renderedGen = String(gen);
+      } catch (renderErr) {
+        console.warn("Render page warning:", renderErr);
+      } finally {
+        container.dataset.rendering = '0';
+      }
+    }
+
     async function renderAllPages() {
       if (!currentPdfDoc) return;
-      if (isRenderingPdf) {
-        pendingRenderPdf = true;
-        return;
+      pageRenderGeneration += 1;
+      const gen = pageRenderGeneration;
+      if (pageObserver) {
+        pageObserver.disconnect();
+        pageObserver = null;
       }
-      isRenderingPdf = true;
-      pendingRenderPdf = false;
 
       const viewport = document.getElementById('pagesViewport');
       const numPages = currentPdfDoc.numPages;
       const targetWidth = Math.round(595 * (currentZoom / 100));
 
+      let estHeight = Math.round(targetWidth * 1.414);
+      try {
+        const firstPage = await currentPdfDoc.getPage(1);
+        const vp1 = firstPage.getViewport({ scale: 1 });
+        estHeight = Math.round((targetWidth / vp1.width) * vp1.height);
+      } catch (e) {}
+
+      if (gen !== pageRenderGeneration) return;
+
       let existingContainers = viewport.querySelectorAll('.pdf-page-container');
       if (existingContainers.length !== numPages) {
-        viewport.innerHTML = '';
+        const frag = document.createDocumentFragment();
         for (let i = 1; i <= numPages; i++) {
           const pageDiv = document.createElement('div');
           pageDiv.className = 'pdf-page-container flex flex-col items-center mb-6';
           pageDiv.id = `page-container-${i}`;
+          pageDiv.dataset.pageNum = String(i);
           pageDiv.innerHTML = `
-            <div class="page-wrapper relative a4-sheet-shadow rounded-xs bg-white overflow-hidden select-text" style="width: ${targetWidth}px;">
+            <div class="page-wrapper relative a4-sheet-shadow rounded-xs bg-white overflow-hidden select-text" style="width: ${targetWidth}px; height: ${estHeight}px;">
               <canvas class="pdf-canvas block w-full"></canvas>
               <div class="textLayer select-text"></div>
             </div>
             <div class="text-[10px] text-gray-400 mt-2 font-mono select-none">Page ${i} of ${numPages}</div>
           `;
-          viewport.appendChild(pageDiv);
+          frag.appendChild(pageDiv);
         }
+        viewport.innerHTML = '';
+        viewport.appendChild(frag);
         existingContainers = viewport.querySelectorAll('.pdf-page-container');
+      } else {
+        existingContainers.forEach((c) => {
+          const wrapper = c.querySelector('.page-wrapper');
+          if (wrapper) {
+            wrapper.style.width = targetWidth + 'px';
+            wrapper.style.height = estHeight + 'px';
+          }
+          c.dataset.renderedGen = '0';
+        });
       }
 
-      try {
-        for (let pageNum = 1; pageNum <= numPages; pageNum++) {
-          const page = await currentPdfDoc.getPage(pageNum);
-          const container = existingContainers[pageNum - 1];
-          if (!container) continue;
+      // Eagerly render first 3 pages immediately for instant feedback
+      const eagerCount = Math.min(numPages, 3);
+      for (let p = 1; p <= eagerCount; p++) {
+        renderSinglePage(p, targetWidth, gen);
+      }
 
-          const wrapper = container.querySelector('.page-wrapper');
-          const canvas = container.querySelector('.pdf-canvas');
-          const textLayerDiv = container.querySelector('.textLayer');
+      // Lazy-render remaining pages on scroll via IntersectionObserver
+      if ('IntersectionObserver' in window) {
+        pageObserver = new IntersectionObserver((entries) => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) {
+              const pNum = parseInt(entry.target.dataset.pageNum || '0', 10);
+              if (pNum > 0) {
+                renderSinglePage(pNum, targetWidth, gen);
+                document.getElementById('pageCountBadge').innerText = `Page ${pNum} of ${numPages}`;
+              }
+            }
+          }
+        }, { root: viewport, rootMargin: '900px 0px' });
 
-          const unscaledViewport = page.getViewport({ scale: 1 });
-          const scale = (targetWidth / unscaledViewport.width);
-          const dpr = window.devicePixelRatio || 1.5;
-
-          const displayWidth = targetWidth;
-          const displayHeight = Math.round(unscaledViewport.height * scale);
-
-          wrapper.style.width = displayWidth + 'px';
-          wrapper.style.height = displayHeight + 'px';
-
-          canvas.width = Math.round(displayWidth * dpr);
-          canvas.height = Math.round(displayHeight * dpr);
-          canvas.style.width = displayWidth + 'px';
-          canvas.style.height = displayHeight + 'px';
-
-          const ctx = canvas.getContext('2d');
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-
-          const renderContext = {
-            canvasContext: ctx,
-            viewport: page.getViewport({ scale: scale * dpr })
-          };
-
-          await page.render(renderContext).promise;
-
-          // Render Native Selectable Text Layer
-          const textViewport = page.getViewport({ scale: scale });
-          textLayerDiv.innerHTML = '';
-          textLayerDiv.style.width = displayWidth + 'px';
-          textLayerDiv.style.height = displayHeight + 'px';
-          textLayerDiv.style.setProperty('--scale-factor', textViewport.scale);
-
-          const textContent = await page.getTextContent();
-
-          await pdfjsLib.renderTextLayer({
-            textContentSource: textContent,
-            container: textLayerDiv,
-            viewport: textViewport
-          }).promise;
-        }
-      } catch (renderErr) {
-        console.warn("Render page warning:", renderErr);
-      } finally {
-        isRenderingPdf = false;
-        if (pendingRenderPdf) {
-          pendingRenderPdf = false;
-          renderAllPages();
+        existingContainers.forEach((c) => pageObserver.observe(c));
+      } else {
+        for (let p = eagerCount + 1; p <= numPages; p++) {
+          await renderSinglePage(p, targetWidth, gen);
         }
       }
     }
@@ -1544,7 +1623,8 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
 </html>
 """
 
-    rendered_html = html_template.replace("__CURRENT_PROJ_ID__", json.dumps(project_id))
+    rendered_html = html_template.replace("__API_BASE__", json.dumps(api_base_url))
+    rendered_html = rendered_html.replace("__CURRENT_PROJ_ID__", json.dumps(project_id))
     rendered_html = rendered_html.replace("__PROJECTS_LIST__", json.dumps(projects))
     rendered_html = rendered_html.replace("__PDF_BASE64__", json.dumps(pdf_base64))
     rendered_html = rendered_html.replace("__MAIN_TEX__", json.dumps(tex_code))
@@ -1557,17 +1637,18 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
     if output_path:
         target_paths.append(output_path)
     
-    # 1. Scripts dir internal copy
+    # 1. Scripts dir internal copy (used by Sidecar & HTTP server)
     target_paths.append(SCRIPTS_DIR / "latex_studio.html")
 
-    # 2. Workspace root / Current Working Directory (so user can open full browser view from their project folder!)
-    cwd_html = Path.cwd() / "latex_studio.html"
-    if cwd_html not in target_paths:
-        target_paths.append(cwd_html)
+    # 2. Workspace root (only if ws is not an internal plugin directory)
+    if not runtime_utils.is_internal_plugin_dir(ws):
+        cwd_html = ws / "latex_studio.html"
+        if cwd_html not in target_paths:
+            target_paths.append(cwd_html)
 
-    # 3. Active project directory (if specific project)
-    if project_id and (PROJECTS_ROOT / project_id).exists():
-        proj_html = PROJECTS_ROOT / project_id / "latex_studio.html"
+    # 3. Active project directory (if specific project exists)
+    if p_dir.exists():
+        proj_html = p_dir / "latex_studio.html"
         if proj_html not in target_paths:
             target_paths.append(proj_html)
 
@@ -1599,7 +1680,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--project", "-p", default=None)
     parser.add_argument("--output", "-o", default=None)
+    parser.add_argument("--workspace", "-w", default=None)
     args = parser.parse_args()
 
     out_p = Path(args.output) if args.output else None
-    build(project_id=args.project, output_path=out_p)
+    ws_p = Path(args.workspace) if args.workspace else None
+    build(project_id=args.project, output_path=out_p, workspace_dir=ws_p)

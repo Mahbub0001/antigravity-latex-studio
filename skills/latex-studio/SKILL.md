@@ -17,9 +17,9 @@ A full-fledged, local, AI-assisted LaTeX engineering environment inspired by Ope
 ## Mandatory Side Panel Display Instructions
 
 To ensure the interactive studio displays automatically in the Antigravity side panel:
-1. Build the HTML artifact into the conversation artifact directory:
+1. Build the HTML artifact into the conversation artifact directory (passing `--workspace` so workspace projects are discovered and registered):
    ```bash
-   python ~/.gemini/config/plugins/latex-studio/skills/latex-studio/scripts/build_ui.py --project <project_slug> --output <artifact_dir>\latex_studio.html
+   python ~/.gemini/config/plugins/latex-studio/skills/latex-studio/scripts/build_ui.py --project <project_slug> --workspace <workspace_root> --output <artifact_dir>\latex_studio.html
    ```
 2. **DO NOT** mark any markdown summary document (`.md`) with `UserFacing: true`. All markdown files must use `UserFacing: false` so that `latex_studio.html` remains the active artifact in the side panel!
 3. Provide the clickable sidecar link in your response:

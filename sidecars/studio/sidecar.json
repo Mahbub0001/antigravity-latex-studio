@@ -1,7 +1,7 @@
 {
   "command": "python",
   "args": [
-    "skills/latex-studio/scripts/server.py"
+    "run_server.py"
   ],
   "description": "AI-assisted LaTeX workspace with live A4 PDF preview, 1% zoom, and Overleaf export.",
   "display_name": "LaTeX Studio",

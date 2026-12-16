@@ -7,7 +7,6 @@ import shutil
 import zipfile
 import subprocess
 import threading
-import winreg
 from pathlib import Path
 from typing import Optional, List
 from pydantic import BaseModel
@@ -18,58 +17,16 @@ from fastapi.staticfiles import StaticFiles
 import pypdfium2 as pdfium
 import uvicorn
 
-def find_tectonic_bin() -> str:
-    if os.environ.get("TECTONIC_BIN") and os.path.isfile(os.environ["TECTONIC_BIN"]):
-        return os.environ["TECTONIC_BIN"]
-    which_bin = shutil.which("tectonic")
-    if which_bin:
-        return which_bin
-    home = Path.home()
-    cand1 = home / ".gemini" / "antigravity" / "tools" / "tectonic" / ("tectonic.exe" if os.name == "nt" else "tectonic")
-    if cand1.exists():
-        return str(cand1)
-    cand2 = home / ".local" / "bin" / "tectonic"
-    if cand2.exists():
-        return str(cand2)
-    return "tectonic"
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
 
-TECTONIC_BIN = find_tectonic_bin()
+import runtime_utils
 
-def get_projects_root() -> Path:
-    if os.environ.get("LATEX_STUDIO_PROJECTS_DIR"):
-        p = Path(os.environ["LATEX_STUDIO_PROJECTS_DIR"])
-        p.mkdir(parents=True, exist_ok=True)
-        return p
-    cwd = Path.cwd()
-    cand = cwd / "projects"
-    cand.mkdir(parents=True, exist_ok=True)
-    return cand
-
-PROJECTS_ROOT = get_projects_root()
-
-def get_downloads_folders() -> List[Path]:
-    """Finds the user's actual Downloads folder dynamically without hardcoded paths."""
-    folders = []
-    if os.name == "nt":
-        try:
-            import winreg
-            sub_key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub_key) as key:
-                val, _ = winreg.QueryValueEx(key, "{374DE290-123F-4565-9164-39C4925E467B}")
-                p = Path(os.path.expandvars(val))
-                if p.exists() and p not in folders:
-                    folders.append(p)
-        except Exception:
-            pass
-    dl = Path.home() / "Downloads"
-    if dl.exists() and dl not in folders:
-        folders.append(dl)
-    if not folders:
-        dl.mkdir(parents=True, exist_ok=True)
-        folders.append(dl)
-    return folders
-
-DOWNLOADS_DIRS = get_downloads_folders()
+TECTONIC_BIN = runtime_utils.find_tectonic_bin()
+PROJECTS_ROOT = runtime_utils.DEFAULT_PROJECTS_ROOT
+PROJECTS_ROOT.mkdir(parents=True, exist_ok=True)
+DOWNLOADS_DIRS = runtime_utils.get_downloads_folders()
 PRIMARY_DOWNLOADS_DIR = DOWNLOADS_DIRS[0]
 
 # Watchdog state
@@ -221,12 +178,17 @@ class OpenExplorerRequest(BaseModel):
     file_type: str = "zip"
     project_id: str
 
+def _resolve_project_dir(project_id: str) -> Optional[Path]:
+    return runtime_utils.find_project_dir(project_id)
+
 def render_pdf_pages_b64(pdf_path: Path) -> List[str]:
     if not pdf_path.exists():
         return []
     pdf = None
     try:
-        pdf = pdfium.PdfDocument(str(pdf_path))
+        with open(pdf_path, "rb") as f:
+            pdf_bytes = f.read()
+        pdf = pdfium.PdfDocument(pdf_bytes)
         pages_b64 = []
         for page in pdf:
             img = page.render(scale=2).to_pil()
@@ -262,6 +224,12 @@ def index():
     global last_heartbeat_time
     last_heartbeat_time = time.time()
     html_file = Path(__file__).parent / "latex_studio.html"
+    if not html_file.exists():
+        try:
+            import build_ui
+            build_ui.build()
+        except Exception as e:
+            return f"<h1>LaTeX Studio</h1><p>Failed to initialize UI: {e}</p>"
     if html_file.exists():
         with open(html_file, "r", encoding="utf-8") as f:
             return f.read()
@@ -274,7 +242,8 @@ def health():
     return {
         "status": "ok",
         "engine": "Tectonic 0.17",
-        "projects_dir": str(PROJECTS_ROOT),
+        "projects_dir": str(runtime_utils.get_default_creation_root()),
+        "search_roots": [str(r) for r in runtime_utils.get_search_roots()],
         "downloads_dir": str(PRIMARY_DOWNLOADS_DIR)
     }
 
@@ -312,7 +281,7 @@ def list_projects():
     import datetime
     import json
     import re
-    for p in PROJECTS_ROOT.iterdir():
+    for p in runtime_utils.list_all_project_dirs():
         if p.is_dir():
             tex_file = p / "main.tex"
             pdf_file = p / "main.pdf"
@@ -343,11 +312,12 @@ def list_projects():
                 except Exception:
                     pass
             
-            # Page count
+            # Page count (in-memory bytes to avoid Windows file lock)
             page_count = 0
             if pdf_file.exists():
                 try:
-                    doc = pdfium.PdfDocument(str(pdf_file))
+                    with open(pdf_file, "rb") as pf:
+                        doc = pdfium.PdfDocument(pf.read())
                     page_count = len(doc)
                     doc.close()
                 except Exception:
@@ -376,8 +346,8 @@ def rename_project(project_id: str, req: RenameProjectRequest):
     last_heartbeat_time = time.time()
     import json
     
-    p_dir = PROJECTS_ROOT / project_id
-    if not p_dir.exists():
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
         raise HTTPException(status_code=404, detail="Project not found")
     
     new_title = req.new_name.strip()
@@ -392,7 +362,7 @@ def rename_project(project_id: str, req: RenameProjectRequest):
     final_id = project_id
     final_dir = p_dir
     if new_slug != project_id:
-        cand_dir = PROJECTS_ROOT / new_slug
+        cand_dir = p_dir.parent / new_slug
         if not cand_dir.exists():
             try:
                 p_dir.rename(cand_dir)
@@ -434,8 +404,8 @@ def delete_project(project_id: str):
     import gc
     import stat
     
-    p_dir = PROJECTS_ROOT / project_id
-    if not p_dir.exists():
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
         raise HTTPException(status_code=404, detail="Project not found")
     
     # 1. Force python garbage collection to release any internal file handles
@@ -463,7 +433,7 @@ def delete_project(project_id: str):
     # 3. If Windows file lock still persists, move to .trash folder
     if not deleted and p_dir.exists():
         try:
-            trash_dir = PROJECTS_ROOT / ".trash"
+            trash_dir = p_dir.parent / ".trash"
             trash_dir.mkdir(exist_ok=True)
             trash_target = trash_dir / f"{project_id}_{int(time.time())}"
             shutil.move(str(p_dir), str(trash_target))
@@ -486,16 +456,16 @@ def duplicate_project(project_id: str):
     last_heartbeat_time = time.time()
     import json
     
-    p_dir = PROJECTS_ROOT / project_id
-    if not p_dir.exists():
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
         raise HTTPException(status_code=404, detail="Project not found")
     
     copy_slug = f"{project_id}_copy"
-    target = PROJECTS_ROOT / copy_slug
+    target = p_dir.parent / copy_slug
     idx = 1
     while target.exists():
         copy_slug = f"{project_id}_copy_{idx}"
-        target = PROJECTS_ROOT / copy_slug
+        target = p_dir.parent / copy_slug
         idx += 1
     
     try:
@@ -523,10 +493,11 @@ def create_project(req: CreateProjectRequest):
     if not slug:
         slug = f"project_{int(time.time())}"
     
-    p_dir = PROJECTS_ROOT / slug
+    base_root = runtime_utils.get_default_creation_root()
+    p_dir = base_root / slug
     if p_dir.exists():
         slug = f"{slug}_{int(time.time()) % 1000}"
-        p_dir = PROJECTS_ROOT / slug
+        p_dir = base_root / slug
     
     p_dir.mkdir(parents=True, exist_ok=True)
     (p_dir / "figures").mkdir(exist_ok=True)
@@ -550,16 +521,28 @@ def create_project(req: CreateProjectRequest):
 
     cmd = [TECTONIC_BIN, "-C", str(tex_path), "--outdir", str(p_dir)]
     subprocess.run(cmd, capture_output=True, text=True)
-    return {"id": slug, "name": req.name, "created": True}
+    return {"id": slug, "name": req.name, "created": True, "path": str(p_dir)}
 
 @app.get("/api/projects/{project_id}")
 def get_project(project_id: str):
     global last_heartbeat_time
     last_heartbeat_time = time.time()
+    import json
     
-    p_dir = PROJECTS_ROOT / project_id
-    if not p_dir.exists():
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
         raise HTTPException(status_code=404, detail="Project not found")
+
+    title = project_id.replace("_", " ").title()
+    meta_file = p_dir / "metadata.json"
+    if meta_file.exists():
+        try:
+            with open(meta_file, "r", encoding="utf-8") as mf:
+                mdata = json.load(mf)
+                if mdata.get("title"):
+                    title = mdata["title"]
+        except Exception:
+            pass
     
     tex_path = p_dir / "main.tex"
     code = ""
@@ -594,7 +577,7 @@ def get_project(project_id: str):
 
     return {
         "id": project_id,
-        "name": project_id.replace("_", " ").title(),
+        "name": title,
         "code": code,
         "bib_code": bib_code,
         "pdf_base64": pdf_base64,
@@ -608,7 +591,9 @@ def compile_project(req: CompileRequest):
     global last_heartbeat_time
     last_heartbeat_time = time.time()
     
-    p_dir = PROJECTS_ROOT / req.project_id
+    p_dir = _resolve_project_dir(req.project_id)
+    if not p_dir:
+        p_dir = runtime_utils.get_default_creation_root() / req.project_id
     if not p_dir.exists():
         p_dir.mkdir(parents=True, exist_ok=True)
         (p_dir / "figures").mkdir(exist_ok=True)
@@ -660,7 +645,9 @@ def compile_project(req: CompileRequest):
 def download_pdf_stream(project_id: str):
     global last_heartbeat_time
     last_heartbeat_time = time.time()
-    p_dir = PROJECTS_ROOT / project_id
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir:
+        raise HTTPException(status_code=404, detail="Project not found")
     pdf_path = p_dir / "main.pdf"
     if not pdf_path.exists():
         raise HTTPException(status_code=404, detail="PDF not compiled yet")
@@ -674,8 +661,8 @@ def download_pdf_stream(project_id: str):
 def download_zip_stream(project_id: str):
     global last_heartbeat_time
     last_heartbeat_time = time.time()
-    p_dir = PROJECTS_ROOT / project_id
-    if not p_dir.exists():
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
         raise HTTPException(status_code=404, detail="Project not found")
     zip_bytes = generate_overleaf_zip_bytes(p_dir)
     return StreamingResponse(
@@ -689,8 +676,8 @@ def export_to_downloads(project_id: str):
     global last_heartbeat_time
     last_heartbeat_time = time.time()
     
-    p_dir = PROJECTS_ROOT / project_id
-    if not p_dir.exists():
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
         raise HTTPException(status_code=404, detail="Project not found")
 
     pdf_src = p_dir / "main.pdf"
@@ -742,8 +729,21 @@ def open_explorer(req: OpenExplorerRequest):
         subprocess.Popen(f'explorer.exe "{PRIMARY_DOWNLOADS_DIR}"')
         return {"success": True, "opened": str(PRIMARY_DOWNLOADS_DIR)}
 
-if __name__ == "__main__":
-    start_inactivity_watchdog()
+def main():
     sidecar_port = os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT")
-    port = int(sidecar_port) if sidecar_port else 7357
+    # Do NOT auto-kill the process via inactivity watchdog when managed by Antigravity Sidecar
+    if not sidecar_port and not os.environ.get("LATEX_STUDIO_NO_WATCHDOG"):
+        start_inactivity_watchdog()
+
+    if sidecar_port:
+        port = int(sidecar_port)
+        runtime_utils.save_runtime_state({"sidecar_port": port, "sidecar_pid": os.getpid()})
+    else:
+        env_port = os.environ.get("LATEX_STUDIO_PORT")
+        port = int(env_port) if env_port else runtime_utils.find_free_port()
+        runtime_utils.save_runtime_state({"standalone_port": port, "standalone_pid": os.getpid()})
+
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+
+if __name__ == "__main__":
+    main()

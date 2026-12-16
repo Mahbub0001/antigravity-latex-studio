@@ -6,5 +6,7 @@ __pycache__/
 .DS_Store
 Thumbs.db
 .trash/
+projects/
+runtime_state.json
 latex_studio.html
 temp_*
