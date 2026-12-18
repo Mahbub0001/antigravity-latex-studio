@@ -18,66 +18,14 @@ import runtime_utils
 def get_downloads_dir() -> Path:
     return runtime_utils.get_downloads_folders()[0]
 
-def build(project_id: str = None, output_path: Path = None, workspace_dir: Path = None):
+def render_studio_html(project_id: str = None, workspace_dir: Path = None, api_base_url: str = None):
     ws = workspace_dir or Path.cwd()
     runtime_utils.register_workspace_dir(ws)
 
-    # Detect all available projects across workspace and plugin roots
-    projects = []
-    for p in runtime_utils.list_all_project_dirs(extra_dir=ws):
-        if p.is_dir() and not p.name.startswith("."):
-            tex_file = p / "main.tex"
-            pdf_file = p / "main.pdf"
-            meta_file = p / "metadata.json"
-            
-            title = p.name.replace("_", " ").title()
-            if meta_file.exists():
-                try:
-                    with open(meta_file, "r", encoding="utf-8") as mf:
-                        mdata = json.load(mf)
-                        if "title" in mdata and mdata["title"]:
-                            title = mdata["title"]
-                except Exception:
-                    pass
-            
-            doc_class = "article"
-            if tex_file.exists():
-                try:
-                    with open(tex_file, "r", encoding="utf-8", errors="ignore") as f:
-                        tex_c = f.read(1500)
-                        m = re.search(r"\\documentclass(?:\[[^\]]*\])?\{([^}]+)\}", tex_c)
-                        if m:
-                            doc_class = m.group(1).strip()
-                except Exception:
-                    pass
+    # Detect all available projects across workspace and plugin roots cleanly
+    projects = runtime_utils.collect_projects_metadata(extra_dir=ws)
 
-            page_count = 0
-            if pdf_file.exists():
-                try:
-                    with open(pdf_file, "rb") as pf:
-                        doc = pdfium.PdfDocument(pf.read())
-                        page_count = len(doc)
-                        doc.close()
-                except Exception:
-                    page_count = 1
-
-            mtime = p.stat().st_mtime
-            updated_str = datetime.datetime.fromtimestamp(mtime).strftime("%b %d, %Y %I:%M %p")
-
-            projects.append({
-                "id": p.name,
-                "name": title,
-                "slug": p.name,
-                "has_pdf": pdf_file.exists(),
-                "page_count": page_count,
-                "doc_class": doc_class,
-                "updated_at": mtime,
-                "updated_at_str": updated_str
-            })
-            
-    projects.sort(key=lambda x: x["updated_at"], reverse=True)
-
-    # Determine default project (most recently updated if unspecified)
+    # Determine target project (explicit ID > most recently updated)
     if not project_id:
         if projects:
             project_id = projects[0]["id"]
@@ -88,7 +36,9 @@ def build(project_id: str = None, output_path: Path = None, workspace_dir: Path 
     if not p_dir:
         p_dir = runtime_utils.get_default_creation_root(extra_dir=ws) / project_id
 
-    api_base_url = runtime_utils.get_preferred_api_url()
+    if not api_base_url:
+        api_base_url = runtime_utils.get_preferred_api_url()
+    runtime_root_label = ", ".join(p.get("workspace", "") for p in projects[:3] if p.get("workspace")) or str(ws)
     tex_path = p_dir / "main.tex"
     tex_code = ""
     if tex_path.exists():
@@ -252,7 +202,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       </div>
       <div class="space-y-0.5">
         <div id="toastTitle" class="font-semibold text-emerald-400 text-xs">Saved to Downloads Folder!</div>
-        <div id="toastMsg" class="text-gray-300 font-mono text-[11px] truncate max-w-[280px]">D:\\\\DOWNLOADS</div>
+        <div id="toastMsg" class="text-gray-300 font-mono text-[11px] truncate max-w-[280px]">Downloads Folder</div>
       </div>
       <button onclick="openInExplorer()" class="ml-2 bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg text-xs font-medium transition pointer-events-auto shadow-sm flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95">
         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 19a2 2 0 01-2-2V7a2 2 0 012-2h4l2 2h4a2 2 0 012 2v1M5 19h14a2 2 0 002-2v-5a2 2 0 00-2-2H9a2 2 0 00-2 2v5a2 2 0 01-2 2z"/></svg>
@@ -316,13 +266,13 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
               <span id="dashProjectCountBadge" class="text-xs font-mono font-medium px-2.5 py-0.5 rounded-full bg-[#24273a] text-gray-300 border border-[#363a4f]">0</span>
             </h1>
             <p class="text-xs text-gray-400 mt-1">
-              Projects stored on disk at <code class="text-blue-400 font-mono">e:\\github-projects\\exp\\projects</code>
+              Discovered workspaces: <code id="dashProjectsRootLabel" class="text-blue-400 font-mono">Dynamic Workspaces</code>
             </p>
           </div>
           
           <div class="flex items-center space-x-2 text-xs text-gray-400">
-            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span>Local Backend Port 7357</span>
+            <span id="dashBackendDot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+            <span id="dashBackendLabel">Backend Connected</span>
           </div>
         </div>
 
@@ -376,13 +326,25 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
 
         <span class="text-xs text-gray-600">/</span>
 
-        <!-- Current Project Name with Inline Rename Modal trigger -->
-        <div class="flex items-center space-x-1.5 bg-[#11111b] px-2.5 py-1 rounded-lg border border-[#313244]">
-          <svg class="w-3.5 h-3.5 text-blue-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
-          <span id="studioProjectTitle" class="text-xs font-semibold text-white max-w-[210px] truncate" title="Current project"></span>
+        <!-- Current Project Name with Quick Switcher & Inline Rename trigger -->
+        <div class="relative flex items-center space-x-1 bg-[#11111b] px-2.5 py-1 rounded-lg border border-[#313244]">
+          <button onclick="toggleProjectSwitcher(event)" class="flex items-center space-x-1.5 text-left hover:text-blue-300 transition cursor-pointer" title="Click to switch project quickly">
+            <svg class="w-3.5 h-3.5 text-blue-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+            <span id="studioProjectTitle" class="text-xs font-semibold text-white max-w-[200px] truncate"></span>
+            <svg class="w-3 h-3 text-gray-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </button>
           <button onclick="triggerRenameFromHeader()" class="p-0.5 text-gray-400 hover:text-blue-400 rounded transition cursor-pointer" title="Rename this project">
             <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
           </button>
+
+          <!-- Custom Dark Project Switcher Popover (no native select white-on-white bug) -->
+          <div id="projectSwitcherMenu" class="hidden absolute left-0 top-9 w-80 bg-[#181825] border border-[#363a4f] rounded-xl shadow-2xl z-50 py-1.5 overflow-hidden">
+            <div class="px-3 py-1.5 text-[10px] font-mono uppercase tracking-wider text-gray-400 border-b border-[#28283d] flex items-center justify-between">
+              <span>Switch Active Project</span>
+              <button onclick="showProjectsDashboard()" class="text-blue-400 hover:underline cursor-pointer normal-case">Manage All</button>
+            </div>
+            <div id="projectSwitcherList" class="max-h-64 overflow-y-auto divide-y divide-[#222233]/60"></div>
+          </div>
         </div>
 
         <!-- New Project Button -->
@@ -418,13 +380,13 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         </button>
 
         <!-- Download PDF Button -->
-        <button onclick="exportDownloads('pdf')" class="flex items-center space-x-1.5 text-xs bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg transition font-medium shadow-sm cursor-pointer active:scale-95" title="Download compiled PDF to D:\\\\DOWNLOADS">
+        <button onclick="exportDownloads('pdf')" class="flex items-center space-x-1.5 text-xs bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg transition font-medium shadow-sm cursor-pointer active:scale-95" title="Download compiled PDF to system Downloads folder">
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
           <span>Download PDF</span>
         </button>
 
         <!-- Download Overleaf ZIP Button -->
-        <button onclick="exportDownloads('zip')" class="flex items-center space-x-1.5 text-xs bg-purple-600 hover:bg-purple-500 text-white px-3 py-1.5 rounded-lg transition font-medium shadow-sm cursor-pointer active:scale-95" title="Download Overleaf-ready project ZIP to D:\\\\DOWNLOADS">
+        <button onclick="exportDownloads('zip')" class="flex items-center space-x-1.5 text-xs bg-purple-600 hover:bg-purple-500 text-white px-3 py-1.5 rounded-lg transition font-medium shadow-sm cursor-pointer active:scale-95" title="Download Overleaf-ready project ZIP to system Downloads folder">
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"/></svg>
           <span>Overleaf ZIP</span>
         </button>
@@ -662,8 +624,9 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
 
   <script>
     const FALLBACK_API_BASE = __API_BASE__;
-    const CANDIDATE_PORTS = [17357, 17358, 17359, 27357, 27358, 37357, 47357, 8757, 7357];
+    const CANDIDATE_PORTS = [17357, 17358, 17359, 27357, 27358, 37357, 47357, 8757, 9857, 7357];
     let API_BASE = window.location.protocol.startsWith('http') ? window.location.origin : FALLBACK_API_BASE;
+    let backendOnline = false;
     let pageObserver = null;
     let pageRenderGeneration = 0;
 
@@ -689,38 +652,84 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       "references.bib": __REF_BIB__
     };
 
+    function setBackendConnectionState(online, healthData = null) {
+      backendOnline = online;
+      const dot = document.getElementById('dashBackendDot');
+      const lbl = document.getElementById('dashBackendLabel');
+      const rootLbl = document.getElementById('dashProjectsRootLabel');
+      const statusText = document.getElementById('statusText');
+      const badge = document.getElementById('statusBadge');
+
+      if (online) {
+        let portStr = '';
+        try {
+          portStr = new URL(API_BASE).port || '';
+        } catch (e) {}
+        if (dot) dot.className = "w-2 h-2 rounded-full bg-emerald-400 animate-pulse";
+        if (lbl) lbl.innerText = portStr ? `Backend Active (Port ${portStr})` : "Backend Connected";
+        if (healthData && healthData.projects_dir && rootLbl) {
+          rootLbl.innerText = healthData.projects_dir;
+        }
+        if (statusText && statusText.innerText === "Backend Offline") {
+          statusText.innerText = "Ready";
+          if (badge) badge.className = "flex items-center space-x-1.5 text-xs text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20";
+        }
+      } else {
+        if (dot) dot.className = "w-2 h-2 rounded-full bg-amber-400";
+        if (lbl) lbl.innerText = "Backend Offline (Static View)";
+        if (statusText && statusText.innerText === "Ready" && currentPdfBase64) {
+          statusText.innerText = "Offline Preview";
+          if (badge) badge.className = "flex items-center space-x-1.5 text-xs text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/20";
+        }
+      }
+    }
+
     async function checkApiUrl(baseUrl) {
       try {
         const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 500);
+        const tid = setTimeout(() => ctrl.abort(), 600);
         const res = await fetch(`${baseUrl}/api/health`, { signal: ctrl.signal });
         clearTimeout(tid);
         if (res.ok) {
           const data = await res.json();
-          return data && data.status === 'ok';
+          if (data && data.status === 'ok') {
+            return data;
+          }
         }
       } catch (e) {}
-      return false;
+      return null;
     }
 
     async function resolveApiBase() {
       if (window.location.protocol.startsWith('http')) {
         API_BASE = window.location.origin;
-        initPdfWorker();
+        const h = await checkApiUrl(API_BASE);
+        if (h) {
+          setBackendConnectionState(true, h);
+          initPdfWorker();
+          return API_BASE;
+        }
+      }
+      const primaryHealth = await checkApiUrl(API_BASE);
+      if (primaryHealth) {
+        setBackendConnectionState(true, primaryHealth);
         return API_BASE;
       }
-      if (await checkApiUrl(API_BASE)) return API_BASE;
       const checks = CANDIDATE_PORTS.map(async (p) => {
         const url = `http://127.0.0.1:${p}`;
-        return (await checkApiUrl(url)) ? url : null;
+        const h = await checkApiUrl(url);
+        return h ? { url, health: h } : null;
       });
       const results = await Promise.all(checks);
       const found = results.find(Boolean);
       if (found) {
-        API_BASE = found;
+        API_BASE = found.url;
+        setBackendConnectionState(true, found.health);
         initPdfWorker();
+        return API_BASE;
       }
-      return API_BASE;
+      setBackendConnectionState(false);
+      return null;
     }
 
     function initPdfWorker() {
@@ -743,19 +752,20 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
     }
 
     async function init() {
-      // 1. Initialise Code & Line Numbers
+      // 1. Initialise Code & Line Numbers immediately from embedded payload
       document.getElementById('latexCode').value = fileContents[activeFile] || '';
       updateLineNumbers();
       initPdfWorker();
       setExactZoom(100);
+      renderProjectsDashboard(projectsList);
+      updateStudioProjectHeader();
 
-      // Render embedded PDF immediately while resolving live backend
       if (currentPdfBase64) {
         renderPdfFromBase64(currentPdfBase64);
       }
 
-      // 2. Resolve live backend API URL & start heartbeat loop
-      await resolveApiBase();
+      // 2. Resolve live backend API URL & start self-healing heartbeat loop
+      const resolvedUrl = await resolveApiBase();
       startHeartbeatLoop();
 
       // 3. Inspect URL query params
@@ -763,25 +773,41 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       const urlProject = urlParams.get('project');
       const urlView = urlParams.get('view');
 
-      // 4. Fetch live projects list from API
-      await fetchProjectsList();
+      // 4. Fetch live projects list if backend is reachable
+      if (resolvedUrl) {
+        await fetchProjectsList();
+      }
 
-      // 5. Determine initial view & ensure live project sync
+      // 5. Determine initial view cleanly without overwriting valid embedded project
       if (urlView === 'projects' || urlView === 'dashboard') {
         showProjectsDashboard();
       } else if (urlProject) {
-        await switchProject(urlProject);
+        if (resolvedUrl) {
+          await switchProject(urlProject);
+        }
         switchToStudioView(urlProject);
       } else {
         let targetProj = currentProjectId;
-        if (!projectsList.some(p => p.id === targetProj) && projectsList.length > 0) {
+        if (projectsList.length > 0 && (!targetProj || targetProj === 'default_project' || !projectsList.some(p => p.id === targetProj))) {
           targetProj = projectsList[0].id;
         }
-        if (targetProj && (!currentPdfBase64 || targetProj !== currentProjectId || window.location.protocol.startsWith('http'))) {
+        if (resolvedUrl && targetProj && (!currentPdfBase64 || targetProj !== currentProjectId)) {
           await switchProject(targetProj);
+        } else {
+          currentProjectId = targetProj;
+          updateStudioProjectHeader();
         }
-        switchToStudioView(targetProj);
+        switchToStudioView(currentProjectId);
       }
+
+      document.addEventListener('click', (e) => {
+        const menu = document.getElementById('projectSwitcherMenu');
+        if (menu && !menu.classList.contains('hidden')) {
+          if (!menu.parentElement.contains(e.target)) {
+            menu.classList.add('hidden');
+          }
+        }
+      });
 
       // Keyboard shortcuts
       document.addEventListener('keydown', (e) => {
@@ -796,6 +822,8 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
           closeDeleteModal();
           closeNewProjectModal();
           dismissErrorDrawer();
+          const menu = document.getElementById('projectSwitcherMenu');
+          if (menu) menu.classList.add('hidden');
         }
       });
 
@@ -856,12 +884,23 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       }
     }
 
-    // Heartbeat loop
+    // Self-healing Heartbeat loop
     function startHeartbeatLoop() {
       setInterval(async () => {
         try {
-          await fetch(`${API_BASE}/api/heartbeat`, { method: 'POST' });
+          const res = await fetch(`${API_BASE}/api/heartbeat`, { method: 'POST' });
+          if (res.ok) {
+            if (!backendOnline) {
+              setBackendConnectionState(true);
+              await fetchProjectsList();
+            }
+            return;
+          }
         } catch (e) {}
+        const reconnected = await resolveApiBase();
+        if (reconnected) {
+          await fetchProjectsList();
+        }
       }, 3000);
     }
 
@@ -874,6 +913,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
           if (data.projects) {
             projectsList = data.projects;
           }
+          setBackendConnectionState(true);
         }
       } catch (err) {
         console.warn("Could not fetch projects list from API:", err);
@@ -940,6 +980,42 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       } else {
         titleElem.innerText = currentProjectId.replace(/_/g, ' ').replace(/\\b\\w/g, l => l.toUpperCase());
       }
+      renderProjectSwitcherList();
+    }
+
+    function toggleProjectSwitcher(e) {
+      if (e) e.stopPropagation();
+      const menu = document.getElementById('projectSwitcherMenu');
+      if (!menu) return;
+      renderProjectSwitcherList();
+      menu.classList.toggle('hidden');
+    }
+
+    function renderProjectSwitcherList() {
+      const container = document.getElementById('projectSwitcherList');
+      if (!container) return;
+      if (!projectsList || projectsList.length === 0) {
+        container.innerHTML = '<div class="px-3 py-3 text-[11px] text-gray-500 text-center">No projects discovered yet.</div>';
+        return;
+      }
+      container.innerHTML = projectsList.map(p => {
+        const active = p.id === currentProjectId;
+        return `
+          <button onclick="selectFromSwitcher('${p.id}')" class="w-full text-left px-3 py-2 hover:bg-[#24273a] transition flex items-center justify-between gap-2 cursor-pointer ${active ? 'bg-blue-600/15 border-l-2 border-blue-500' : ''}">
+            <div class="min-w-0">
+              <div class="text-xs font-medium ${active ? 'text-blue-300' : 'text-gray-200'} truncate">${p.name}</div>
+              <div class="text-[10px] font-mono text-gray-500 truncate">${p.workspace ? p.workspace + ' / ' : ''}${p.id}</div>
+            </div>
+            <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#11111b] text-gray-400 border border-[#28283d] shrink-0">${p.page_count || 0}p</span>
+          </button>
+        `;
+      }).join('');
+    }
+
+    async function selectFromSwitcher(projId) {
+      const menu = document.getElementById('projectSwitcherMenu');
+      if (menu) menu.classList.add('hidden');
+      await switchToStudioView(projId);
     }
 
     /* PROJECTS DASHBOARD RENDERING */
@@ -968,7 +1044,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
                 <button onclick="switchToStudioView('${p.id}')" class="text-left font-semibold text-white text-xs hover:text-blue-400 transition cursor-pointer group-hover:underline block truncate max-w-[320px]">
                   ${p.name}
                 </button>
-                <div class="text-[10px] text-gray-500 font-mono truncate max-w-[280px]">${p.id}</div>
+                <div class="text-[10px] text-gray-500 font-mono truncate max-w-[320px]">${p.workspace ? p.workspace + ' / ' : ''}${p.id}</div>
               </div>
             </div>
           </td>
@@ -1004,11 +1080,11 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
               </button>
 
-              <button onclick="exportDownloadsForProj('${p.id}', 'pdf')" class="p-1.5 hover:bg-emerald-500/20 text-gray-400 hover:text-emerald-400 rounded-md transition cursor-pointer" title="Download PDF to D:\\\\DOWNLOADS">
+              <button onclick="exportDownloadsForProj('${p.id}', 'pdf')" class="p-1.5 hover:bg-emerald-500/20 text-gray-400 hover:text-emerald-400 rounded-md transition cursor-pointer" title="Download PDF to system Downloads folder">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
               </button>
 
-              <button onclick="exportDownloadsForProj('${p.id}', 'zip')" class="p-1.5 hover:bg-purple-500/20 text-gray-400 hover:text-purple-400 rounded-md transition cursor-pointer" title="Download Overleaf ZIP to D:\\\\DOWNLOADS">
+              <button onclick="exportDownloadsForProj('${p.id}', 'zip')" class="p-1.5 hover:bg-purple-500/20 text-gray-400 hover:text-purple-400 rounded-md transition cursor-pointer" title="Download Overleaf ZIP to system Downloads folder">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"/></svg>
               </button>
 
@@ -1202,9 +1278,13 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       const container = document.getElementById(`page-container-${pageNum}`);
       if (!container) return;
       if (container.dataset.renderedZoom === String(currentZoom) && container.dataset.renderedGen === String(gen)) return;
-      if (container.dataset.rendering === '1') return;
+      if (container.dataset.rendering === '1') {
+        container._pendingRender = { targetWidth, gen };
+        return;
+      }
 
       container.dataset.rendering = '1';
+      container._pendingRender = null;
       try {
         const page = await currentPdfDoc.getPage(pageNum);
         if (gen !== pageRenderGeneration) return;
@@ -1259,6 +1339,11 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         console.warn("Render page warning:", renderErr);
       } finally {
         container.dataset.rendering = '0';
+        const queued = container._pendingRender;
+        container._pendingRender = null;
+        if (queued && queued.gen === pageRenderGeneration) {
+          renderSinglePage(pageNum, queued.targetWidth, queued.gen);
+        }
       }
     }
 
@@ -1424,17 +1509,33 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       fileContents[activeFile] = currentCode;
 
       try {
-        const res = await fetch(`${API_BASE}/api/compile`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ 
-            project_id: currentProjectId, 
-            code: currentCode,
-            filename: activeFile
-          })
-        });
+        let res;
+        try {
+          res = await fetch(`${API_BASE}/api/compile`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ 
+              project_id: currentProjectId, 
+              code: currentCode,
+              filename: activeFile
+            })
+          });
+        } catch (netErr) {
+          const recovered = await resolveApiBase();
+          if (!recovered) throw netErr;
+          res = await fetch(`${API_BASE}/api/compile`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ 
+              project_id: currentProjectId, 
+              code: currentCode,
+              filename: activeFile
+            })
+          });
+        }
 
         const data = await res.json();
+        setBackendConnectionState(true);
         if (data.success) {
           currentPdfBase64 = data.pdf_base64;
           await renderPdfFromBase64(currentPdfBase64);
@@ -1449,6 +1550,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         }
       } catch (err) {
         console.error("Local API compile error:", err);
+        setBackendConnectionState(false);
         statusText.innerText = "Backend Offline";
         badge.className = "flex items-center space-x-1.5 text-xs text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/20";
       } finally {
@@ -1478,24 +1580,41 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
     }
 
     async function exportDownloads(type) {
-      exportDownloadsForProj(currentProjectId, type);
+      return exportDownloadsForProj(currentProjectId, type);
+    }
+
+    function triggerBlobDownload(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
     }
 
     async function exportDownloadsForProj(projId, type) {
       lastExportedType = type;
+      const filename = type === 'zip' ? `${projId}_overleaf.zip` : `${projId}.pdf`;
       try {
+        let h = await checkApiUrl(API_BASE);
+        if (!h) {
+          const recovered = await resolveApiBase();
+          if (!recovered) throw new Error("Backend offline");
+        }
+
         const res = await fetch(`${API_BASE}/api/projects/${projId}/export-downloads`, {
           method: 'POST'
         });
         const data = await res.json();
 
-        const downloadUrl = `${API_BASE}/api/projects/${projId}/download/${type}`;
-        const a = document.createElement('a');
-        a.href = downloadUrl;
-        a.download = type === 'zip' ? `${projId}_overleaf.zip` : `${projId}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
+        // Stream binary via Blob so download works reliably even inside isolated webviews
+        const dlRes = await fetch(`${API_BASE}/api/projects/${projId}/download/${type}`);
+        if (dlRes.ok) {
+          const blob = await dlRes.blob();
+          triggerBlobDownload(blob, filename);
+        }
 
         if (data.success) {
           showToast(
@@ -1504,8 +1623,17 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
           );
         }
       } catch (err) {
-        const downloadUrl = `${API_BASE}/api/projects/${projId}/download/${type}`;
-        window.open(downloadUrl, '_blank');
+        if (type === 'pdf' && currentPdfBase64 && (projId === currentProjectId || projectsList.length <= 1)) {
+          const binaryString = atob(currentPdfBase64);
+          const bytes = new Uint8Array(binaryString.length);
+          for (let i = 0; i < binaryString.length; i++) {
+            bytes[i] = binaryString.charCodeAt(i);
+          }
+          triggerBlobDownload(new Blob([bytes], { type: 'application/pdf' }), filename);
+          showToast("PDF Downloaded (Offline Copy)!", filename);
+          return;
+        }
+        showErrorDrawer("Backend server offline. Open the [LaTeX Studio] sidecar panel or run ensure_server.py to export " + (type === 'zip' ? "Overleaf ZIP bundles." : "this project."));
       }
     }
 
@@ -1551,6 +1679,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
 
       try {
         const res = await fetch(`${API_BASE}/api/projects/${projId}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         
         fileContents["main.tex"] = data.code || '';
@@ -1561,10 +1690,16 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         await renderPdfFromBase64(currentPdfBase64);
         updateLineNumbers();
 
+        setBackendConnectionState(true);
         statusText.innerText = "Ready";
       } catch (err) {
-        console.error("Failed to load project:", err);
-        statusText.innerText = "Error loading project";
+        console.warn("Could not fetch live project (using embedded snapshot if available):", err);
+        setBackendConnectionState(false);
+        if (currentPdfBase64) {
+          statusText.innerText = "Offline Preview";
+        } else {
+          statusText.innerText = "Backend Offline";
+        }
       }
     }
 
@@ -1632,12 +1767,23 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
     rendered_html = rendered_html.replace("__PDF_VIEWER_CSS__", pdf_css_content)
     rendered_html = rendered_html.replace("__PDF_JS_CORE__", pdf_js_content)
     rendered_html = rendered_html.replace("__INLINED_WORKER_SOURCE__", json.dumps(pdf_worker_content))
+    rendered_html = rendered_html.replace("Dynamic Workspaces", runtime_root_label)
+    return rendered_html, project_id, p_dir, ws
+
+def build(project_id: str = None, output_path: Path = None, workspace_dir: Path = None):
+    ws = workspace_dir or Path.cwd()
+    rendered_html, project_id, p_dir, ws = render_studio_html(project_id=project_id, workspace_dir=ws)
+
+    # Register conversation -> project binding if writing into Antigravity brain directory
+    conv_id = runtime_utils.extract_conversation_id(output_path)
+    if conv_id:
+        runtime_utils.register_conversation_project(conv_id, project_id, ws)
 
     target_paths = []
     if output_path:
         target_paths.append(output_path)
     
-    # 1. Scripts dir internal copy (used by Sidecar & HTTP server)
+    # 1. Scripts dir internal fallback copy
     target_paths.append(SCRIPTS_DIR / "latex_studio.html")
 
     # 2. Workspace root (only if ws is not an internal plugin directory)

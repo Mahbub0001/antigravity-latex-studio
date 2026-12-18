@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 from typing import Optional, List
 from pydantic import BaseModel
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, Request, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, FileResponse, StreamingResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -219,21 +219,32 @@ def generate_overleaf_zip_bytes(p_dir: Path) -> bytes:
     zip_buf.seek(0)
     return zip_buf.getvalue()
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return Response(status_code=204)
+
 @app.get("/", response_class=HTMLResponse)
-def index():
+def index(request: Request):
     global last_heartbeat_time
     last_heartbeat_time = time.time()
-    html_file = Path(__file__).parent / "latex_studio.html"
-    if not html_file.exists():
-        try:
-            import build_ui
-            build_ui.build()
-        except Exception as e:
-            return f"<h1>LaTeX Studio</h1><p>Failed to initialize UI: {e}</p>"
-    if html_file.exists():
-        with open(html_file, "r", encoding="utf-8") as f:
-            return f.read()
-    return "<h1>LaTeX Studio</h1><p>UI file not found. Run build_ui.py</p>"
+    target_proj = request.query_params.get("project")
+    if not target_proj:
+        conv_id = request.query_params.get("conversationId") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+        target_proj = runtime_utils.get_conversation_project(conv_id)
+    try:
+        import build_ui
+        base_url = str(request.base_url).rstrip("/")
+        rendered_html, _, _, _ = build_ui.render_studio_html(
+            project_id=target_proj,
+            api_base_url=base_url if base_url.startswith("http") else None,
+        )
+        return rendered_html
+    except Exception:
+        html_file = Path(__file__).parent / "latex_studio.html"
+        if html_file.exists():
+            with open(html_file, "r", encoding="utf-8") as f:
+                return f.read()
+        return "<h1>LaTeX Studio</h1><p>UI initialization error.</p>"
 
 @app.get("/api/health")
 def health():
@@ -277,67 +288,7 @@ def shutdown():
 def list_projects():
     global last_heartbeat_time
     last_heartbeat_time = time.time()
-    projects = []
-    import datetime
-    import json
-    import re
-    for p in runtime_utils.list_all_project_dirs():
-        if p.is_dir():
-            tex_file = p / "main.tex"
-            pdf_file = p / "main.pdf"
-            meta_file = p / "metadata.json"
-            
-            # Custom title
-            title = p.name.replace("_", " ").title()
-            if meta_file.exists():
-                try:
-                    with open(meta_file, "r", encoding="utf-8") as mf:
-                        mdata = json.load(mf)
-                        if "title" in mdata and mdata["title"]:
-                            title = mdata["title"]
-                except Exception:
-                    pass
-            
-            # Document class detection
-            doc_class = "article"
-            tex_preview = ""
-            if tex_file.exists():
-                try:
-                    with open(tex_file, "r", encoding="utf-8", errors="ignore") as f:
-                        tex_content = f.read(1500)
-                        tex_preview = tex_content[:200]
-                        m = re.search(r"\\documentclass(?:\[[^\]]*\])?\{([^}]+)\}", tex_content)
-                        if m:
-                            doc_class = m.group(1).strip()
-                except Exception:
-                    pass
-            
-            # Page count (in-memory bytes to avoid Windows file lock)
-            page_count = 0
-            if pdf_file.exists():
-                try:
-                    with open(pdf_file, "rb") as pf:
-                        doc = pdfium.PdfDocument(pf.read())
-                    page_count = len(doc)
-                    doc.close()
-                except Exception:
-                    page_count = 1
-            
-            mtime = p.stat().st_mtime
-            updated_at_str = datetime.datetime.fromtimestamp(mtime).strftime("%b %d, %Y %I:%M %p")
-            
-            projects.append({
-                "id": p.name,
-                "name": title,
-                "slug": p.name,
-                "has_pdf": pdf_file.exists(),
-                "page_count": page_count,
-                "doc_class": doc_class,
-                "updated_at": mtime,
-                "updated_at_str": updated_at_str,
-                "preview": tex_preview
-            })
-    projects.sort(key=lambda x: x["updated_at"], reverse=True)
+    projects = runtime_utils.collect_projects_metadata()
     return {"projects": projects, "downloads_dir": str(PRIMARY_DOWNLOADS_DIR)}
 
 @app.post("/api/projects/{project_id}/rename")
@@ -518,6 +469,14 @@ def create_project(req: CreateProjectRequest):
   year={2026}
 }
 """)
+
+    meta_path = p_dir / "metadata.json"
+    try:
+        import json
+        with open(meta_path, "w", encoding="utf-8") as mf:
+            json.dump({"title": req.name, "updated_at": time.time()}, mf, indent=2)
+    except Exception:
+        pass
 
     cmd = [TECTONIC_BIN, "-C", str(tex_path), "--outdir", str(p_dir)]
     subprocess.run(cmd, capture_output=True, text=True)
@@ -729,6 +688,27 @@ def open_explorer(req: OpenExplorerRequest):
         subprocess.Popen(f'explorer.exe "{PRIMARY_DOWNLOADS_DIR}"')
         return {"success": True, "opened": str(PRIMARY_DOWNLOADS_DIR)}
 
+def _start_aux_fixed_server(exclude_port: int):
+    """Binds a predictable fixed port alongside Antigravity's ephemeral sidecar port
+    so static artifacts (latex_studio.html) never go 'Backend Offline' after restarts."""
+    if runtime_utils.find_running_fixed_port():
+        return
+    aux_port = runtime_utils.find_free_port(exclude_ports=[exclude_port])
+    runtime_utils.save_runtime_state({"standalone_port": aux_port, "standalone_pid": os.getpid()})
+
+    def _run_aux():
+        try:
+            config = uvicorn.Config(app, host="127.0.0.1", port=aux_port, log_level="warning")
+            uv_server = uvicorn.Server(config)
+            uv_server.install_signal_handlers = lambda: None
+            uv_server.run()
+        except Exception as e:
+            print(f"[AuxServer] Could not bind port {aux_port}: {e}")
+
+    t = threading.Thread(target=_run_aux, daemon=True)
+    t.start()
+
+
 def main():
     sidecar_port = os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT")
     # Do NOT auto-kill the process via inactivity watchdog when managed by Antigravity Sidecar
@@ -738,6 +718,7 @@ def main():
     if sidecar_port:
         port = int(sidecar_port)
         runtime_utils.save_runtime_state({"sidecar_port": port, "sidecar_pid": os.getpid()})
+        _start_aux_fixed_server(exclude_port=port)
     else:
         env_port = os.environ.get("LATEX_STUDIO_PORT")
         port = int(env_port) if env_port else runtime_utils.find_free_port()

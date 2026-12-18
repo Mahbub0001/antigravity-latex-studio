@@ -15,8 +15,8 @@ mcp = FastMCP("latex-studio")
 
 
 def start_background_api():
-    """Starts FastAPI/Uvicorn backend on an available non-excluded port if not already running."""
-    if runtime_utils.find_running_server_port():
+    """Starts FastAPI/Uvicorn backend on a predictable fixed port if not already running."""
+    if runtime_utils.find_running_fixed_port():
         return
 
     import uvicorn
@@ -25,6 +25,7 @@ def start_background_api():
         runtime_utils.save_runtime_state({"standalone_port": port, "standalone_pid": os.getpid()})
         config = uvicorn.Config(server.app, host="127.0.0.1", port=port, log_level="warning")
         uv_server = uvicorn.Server(config)
+        uv_server.install_signal_handlers = lambda: None
         uv_server.run()
     except Exception:
         pass
