@@ -67,6 +67,7 @@ def get_tectonic_version(tectonic_bin: Optional[str] = None) -> str:
             encoding="utf-8",
             errors="replace",
             timeout=5,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
         out = (proc.stdout or proc.stderr or "").strip().splitlines()
         if proc.returncode == 0 and out:
@@ -101,6 +102,7 @@ def compile_tex_with_tectonic(
         encoding="utf-8",
         errors="replace",
         cwd=str(p_dir),
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
     )
 
     if prefer_cached:
