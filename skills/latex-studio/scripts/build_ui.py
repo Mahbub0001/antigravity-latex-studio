@@ -3,6 +3,7 @@ import base64
 import datetime
 import html as html_lib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -100,6 +101,10 @@ def render_studio_html(project_id: str = None, workspace_dir: Path = None, api_b
         with open(pdf_css_path, "r", encoding="utf-8", errors="ignore") as f:
             pdf_css_content = f.read()
 
+    # Guard against literal </script closing an inlined <script> block
+    pdf_js_content = re.sub(r"</script", r"<\/script", pdf_js_content, flags=re.I)
+    pdf_worker_content = re.sub(r"</script", r"<\/script", pdf_worker_content, flags=re.I)
+
     # Safely escape </script> sequences inside JSON payloads embedded in HTML <script> tags
     def safe_js_json(obj) -> str:
         return json.dumps(obj).replace("</", "<\\/")
@@ -119,24 +124,13 @@ __PDF_VIEWER_CSS__
   </style>
 
   <script>
-/* PDF.js Core Inlined */
-__PDF_JS_CORE__
+/* PDF.js Worker Inlined directly (zero blob: URLs, works in null-origin iframes) */
+__PDF_JS_WORKER__
   </script>
 
   <script>
-/* Inlined Worker Init with Blob URL */
-window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
-(function() {
-  try {
-    if (window.pdfjsLib && window.pdfWorkerScriptSource) {
-      const blob = new Blob([window.pdfWorkerScriptSource], { type: 'application/javascript' });
-      window.pdfWorkerBlobUrl = URL.createObjectURL(blob);
-      pdfjsLib.GlobalWorkerOptions.workerSrc = window.pdfWorkerBlobUrl;
-    }
-  } catch (err) {
-    console.warn("Failed to create blob worker:", err);
-  }
-})();
+/* PDF.js Core Inlined */
+__PDF_JS_CORE__
   </script>
 
   <style>
@@ -200,6 +194,70 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       background: rgba(59, 130, 246, 0.45) !important;
       color: transparent !important;
     }
+
+    /* Fixed editor metrics prevent line-number drift & keep inverse-search highlight exact */
+    .editor-metrics {
+      font-family: 'Fira Code', Consolas, "Courier New", monospace;
+      font-size: 12px;
+      line-height: 19px;
+      tab-size: 2;
+    }
+    #editorHighlightLayer {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      pointer-events: none;
+      z-index: 0;
+    }
+    #editorHighlightInner {
+      position: relative;
+      padding: 12px 48px 48px 12px;
+      min-width: max-content;
+      min-height: 100%;
+    }
+    #editorHighlightText {
+      margin: 0;
+      padding: 0;
+      white-space: pre;
+      color: transparent;
+      font-weight: 500;
+    }
+    #latexCode {
+      position: relative;
+      z-index: 1;
+      padding: 12px 48px 48px 12px;
+      white-space: pre;
+      overflow: auto;
+    }
+    #lineNumbers {
+      padding: 12px 8px 48px 0;
+      white-space: pre;
+    }
+    @keyframes inverseLinePulse {
+      0%   { background-color: rgba(251, 191, 36, 0.36); box-shadow: inset 3px 0 0 #fbbf24; }
+      40%  { background-color: rgba(251, 191, 36, 0.24); box-shadow: inset 3px 0 0 #fbbf24; }
+      100% { background-color: rgba(251, 191, 36, 0.00); box-shadow: inset 3px 0 0 rgba(251, 191, 36, 0); }
+    }
+    @keyframes inverseWordPulse {
+      0%   { background-color: rgba(250, 204, 21, 0.72); box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.55); }
+      40%  { background-color: rgba(250, 204, 21, 0.48); box-shadow: 0 0 0 1px rgba(250, 204, 21, 0.30); }
+      100% { background-color: rgba(250, 204, 21, 0.00); box-shadow: 0 0 0 0 rgba(250, 204, 21, 0); }
+    }
+    .hl-band {
+      position: absolute;
+      left: 0;
+      right: 0;
+      background-color: rgba(251, 191, 36, 0.22);
+      box-shadow: inset 3px 0 0 #fbbf24;
+      pointer-events: none;
+    }
+    .hl-band.fading { animation: inverseLinePulse 3.6s ease-out forwards; }
+    .hl-word {
+      border-radius: 3px;
+      background-color: rgba(250, 204, 21, 0.58);
+      color: transparent;
+    }
+    .hl-word.fading { animation: inverseWordPulse 3.6s ease-out forwards; }
   </style>
 </head>
 <body class="bg-[#11111b] text-[#cdd6f4] h-screen flex flex-col overflow-hidden m-0 p-0 select-none">
@@ -268,7 +326,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
               <span id="dashProjectCountBadge" class="text-xs font-mono font-medium px-2 py-0.5 rounded-full bg-[#24273a] text-gray-300 border border-[#363a4f]">0</span>
             </h1>
             <p class="text-[11px] text-gray-400 mt-0.5">
-              Discovered workspaces: <code id="dashProjectsRootLabel" class="text-blue-400 font-mono">Dynamic Workspaces</code>
+              Discovered workspaces: <code id="dashProjectsRootLabel" class="text-blue-400 font-mono">__PROJECTS_ROOT_LABEL__</code>
             </p>
           </div>
 
@@ -409,12 +467,18 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
           </div>
         </div>
 
-        <!-- Code Textarea & Line Numbers -->
-        <div class="flex-1 flex overflow-hidden relative font-mono text-xs leading-relaxed min-h-0">
-          <div id="lineNumbers" class="w-10 bg-[#11111b] text-gray-600 text-right pr-2 pt-3 select-none code-font border-r border-[#28283d] overflow-hidden shrink-0">
-            1
+        <!-- Code Textarea, Highlight Backdrop & Line Numbers -->
+        <div class="flex-1 flex overflow-hidden relative min-h-0">
+          <div id="lineNumbers" class="w-10 bg-[#11111b] text-gray-600 text-right select-none editor-metrics border-r border-[#28283d] overflow-hidden shrink-0">1</div>
+          <div class="flex-1 min-w-0 relative overflow-hidden">
+            <div id="editorHighlightLayer" aria-hidden="true">
+              <div id="editorHighlightInner">
+                <div id="editorHighlightBand" class="hidden hl-band"></div>
+                <pre id="editorHighlightText" class="editor-metrics"></pre>
+              </div>
+            </div>
+            <textarea id="latexCode" spellcheck="false" onscroll="syncScroll()" class="w-full h-full bg-transparent text-[#cdd6f4] resize-none outline-none editor-metrics selection:bg-blue-600/30 font-medium"></textarea>
           </div>
-          <textarea id="latexCode" spellcheck="false" onscroll="syncScroll()" class="flex-1 min-w-0 bg-transparent text-[#cdd6f4] p-3 resize-none outline-none code-font overflow-y-auto whitespace-pre selection:bg-blue-600/30 font-medium"></textarea>
         </div>
 
         <!-- Collapsible In-App LaTeX Error Drawer -->
@@ -452,8 +516,8 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
             <span id="pageCountBadge" class="bg-[#28292d] px-2 py-0.5 rounded text-[10px] text-gray-300 font-mono border border-gray-700 whitespace-nowrap">
               Page 1 of 1
             </span>
-            <span class="hidden lg:inline text-[10px] bg-blue-500/10 text-blue-400 px-1.5 py-0.5 rounded border border-blue-500/20 font-medium whitespace-nowrap">
-              Selectable Text
+            <span class="hidden lg:inline text-[10px] bg-blue-500/10 text-blue-400 px-1.5 py-0.5 rounded border border-blue-500/20 font-medium whitespace-nowrap" title="Select text to copy, or double-click any word to jump to its LaTeX source line">
+              Dbl-click to jump
             </span>
           </div>
 
@@ -584,6 +648,9 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
     let backendOnline = false;
     let pageObserver = null;
     let pageRenderGeneration = 0;
+    let pdfLoadGeneration = 0;
+    let toastTimer = null;
+    let highlightTimer = null;
 
     let currentProjectId = __CURRENT_PROJ_ID__;
     let projectsList = __PROJECTS_LIST__;
@@ -701,21 +768,14 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
 
     function initPdfWorker() {
       if (typeof pdfjsLib === 'undefined') return;
-      if (window.pdfWorkerBlobUrl) {
-        pdfjsLib.GlobalWorkerOptions.workerSrc = window.pdfWorkerBlobUrl;
+      // Inlined pdf.worker.min.js populates globalThis.pdfjsWorker.WorkerMessageHandler directly
+      // so PDF.js runs without blob: URLs (fixes null-origin iframe CSP failure).
+      if (globalThis.pdfjsWorker && globalThis.pdfjsWorker.WorkerMessageHandler) {
         return;
       }
       try {
-        if (window.pdfWorkerScriptSource) {
-          const blob = new Blob([window.pdfWorkerScriptSource], { type: 'application/javascript' });
-          window.pdfWorkerBlobUrl = URL.createObjectURL(blob);
-          pdfjsLib.GlobalWorkerOptions.workerSrc = window.pdfWorkerBlobUrl;
-        } else {
-          pdfjsLib.GlobalWorkerOptions.workerSrc = `${API_BASE}/static/pdf.worker.min.js`;
-        }
-      } catch (e) {
         pdfjsLib.GlobalWorkerOptions.workerSrc = `${API_BASE}/static/pdf.worker.min.js`;
-      }
+      } catch (e) {}
     }
 
     function updateDirtyUI() {
@@ -784,11 +844,13 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
 
     async function checkDiskSync() {
       if (!backendOnline || !currentProjectId || currentView !== 'studio' || isCompiling || syncCheckInFlight) return;
+      const reqProjId = currentProjectId;
       syncCheckInFlight = true;
       try {
-        const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/status`, { cache: 'no-store' });
-        if (!res.ok) return;
+        const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(reqProjId)}/status`, { cache: 'no-store' });
+        if (!res.ok || currentProjectId !== reqProjId) return;
         const st = await res.json();
+        if (currentProjectId !== reqProjId) return;
         const remoteHashes = st.file_hashes || {};
         const remotePdfHash = st.pdf_hash || '';
 
@@ -798,8 +860,9 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
             filesChanged.push(fname);
           }
         }
-        const fileListChanged = JSON.stringify(st.files || []) !== JSON.stringify(projectFiles || []);
-        const pdfChanged = !!remotePdfHash && !!currentPdfHash && remotePdfHash !== currentPdfHash;
+        const remoteFiles = st.files || [];
+        const fileListChanged = JSON.stringify(remoteFiles) !== JSON.stringify(projectFiles || []);
+        const pdfChanged = !!remotePdfHash && remotePdfHash !== currentPdfHash;
 
         if (filesChanged.length === 0 && !pdfChanged && !fileListChanged) return;
 
@@ -811,9 +874,10 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         }
 
         // Safe to auto-reload cleanly from disk without losing user edits!
-        const projRes = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}`, { cache: 'no-store' });
-        if (!projRes.ok) return;
+        const projRes = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(reqProjId)}`, { cache: 'no-store' });
+        if (!projRes.ok || currentProjectId !== reqProjId) return;
         const data = await projRes.json();
+        if (currentProjectId !== reqProjId) return;
 
         const textarea = document.getElementById('latexCode');
         const prevScroll = textarea ? textarea.scrollTop : 0;
@@ -828,10 +892,15 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
             diskHashes[fname] = incomingHashes[fname] || '';
           }
         }
+        if (!projectFiles.includes(activeFile)) {
+          activeFile = projectFiles.includes('main.tex') ? 'main.tex' : (projectFiles[0] || 'main.tex');
+          document.getElementById('currentFileNameBadge').innerText = activeFile;
+        }
         if (textarea && !dirtyFiles[activeFile]) {
           textarea.value = fileContents[activeFile] || '';
           textarea.scrollTop = prevScroll;
           updateLineNumbers();
+          syncScroll();
         }
         renderEditorTabs();
 
@@ -942,17 +1011,20 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       document.getElementById('latexCode').addEventListener('input', () => {
         fileContents[activeFile] = document.getElementById('latexCode').value;
         dirtyFiles[activeFile] = true;
+        clearEditorHighlight();
         updateDirtyUI();
         updateLineNumbers();
         if (!conflictPaused) scheduleAutoCompile();
       });
 
-      document.getElementById('pagesViewport').addEventListener('wheel', (e) => {
+      const pagesViewportEl = document.getElementById('pagesViewport');
+      pagesViewportEl.addEventListener('wheel', (e) => {
         if (e.ctrlKey) {
           e.preventDefault();
           stepZoom(e.deltaY < 0 ? 5 : -5);
         }
       }, { passive: false });
+      pagesViewportEl.addEventListener('dblclick', handlePdfDoubleClick);
 
       window.addEventListener('beforeunload', () => {
         try { navigator.sendBeacon(`${API_BASE}/api/client-disconnect`); } catch (e) {}
@@ -1224,7 +1296,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
     async function submitRenameProject() {
       const projId = document.getElementById('renameTargetProjectId').value;
       const newName = document.getElementById('renameProjectInput').value.trim();
-      if (!newName) return alert("Please enter a valid project name");
+      if (!newName) return showErrorDrawer("Please enter a valid project name.");
 
       const btn = document.getElementById('submitRenameBtn');
       btn.disabled = true;
@@ -1242,10 +1314,10 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
           closeRenameModal();
           showToast("Project Renamed Successfully!", newName, false);
         } else {
-          alert("Rename failed: " + (data.detail || "Unknown error"));
+          showErrorDrawer("Rename failed: " + (data.detail || "Unknown error"));
         }
       } catch (err) {
-        alert("Server error during rename: " + err.message);
+        showErrorDrawer("Server error during rename: " + err.message);
       } finally {
         btn.disabled = false;
         btn.innerText = "Save Changes";
@@ -1285,10 +1357,10 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
             }
           }
         } else {
-          alert("Failed to delete project: " + (data.detail || "Unknown error"));
+          showErrorDrawer("Failed to delete project: " + (data.detail || "Unknown error"));
         }
       } catch (err) {
-        alert("Server error during delete: " + err.message);
+        showErrorDrawer("Server error during delete: " + err.message);
       } finally {
         btn.disabled = false;
         btn.innerText = "Delete Permanently";
@@ -1303,15 +1375,16 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
           await fetchProjectsList();
           showToast("Project Cloned Successfully!", data.name, false);
         } else {
-          alert("Failed to duplicate project: " + (data.detail || "Unknown error"));
+          showErrorDrawer("Failed to duplicate project: " + (data.detail || "Unknown error"));
         }
       } catch (err) {
-        alert("Server error duplicating project: " + err.message);
+        showErrorDrawer("Server error duplicating project: " + err.message);
       }
     }
 
     /* PDF.JS RENDERING & SELECTABLE TEXT ENGINE */
     async function renderPdfFromBase64(b64Data, preserveScroll = false) {
+      const loadGen = ++pdfLoadGeneration;
       const viewport = document.getElementById('pagesViewport');
       const prevScrollTop = (preserveScroll && viewport) ? viewport.scrollTop : 0;
 
@@ -1326,7 +1399,9 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
 
       if (typeof pdfjsLib === 'undefined') {
         viewport.innerHTML = '<div class="text-amber-400 text-xs py-14">PDF engine initializing, please wait...</div>';
-        setTimeout(() => renderPdfFromBase64(b64Data, preserveScroll), 150);
+        setTimeout(() => {
+          if (loadGen === pdfLoadGeneration) renderPdfFromBase64(b64Data, preserveScroll);
+        }, 150);
         return;
       }
 
@@ -1338,13 +1413,18 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
           bytes[i] = binaryString.charCodeAt(i);
         }
 
-        const oldDoc = currentPdfDoc;
         const loadingTask = pdfjsLib.getDocument({
           data: bytes,
           cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
           cMapPacked: true
         });
-        currentPdfDoc = await loadingTask.promise;
+        const newDoc = await loadingTask.promise;
+        if (loadGen !== pdfLoadGeneration) {
+          try { newDoc.destroy(); } catch (e) {}
+          return;
+        }
+        const oldDoc = currentPdfDoc;
+        currentPdfDoc = newDoc;
         if (oldDoc && oldDoc !== currentPdfDoc) {
           try { oldDoc.destroy(); } catch (e) {}
         }
@@ -1355,13 +1435,15 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         } catch (e) {
           firstPageUnscaledWidth = 595;
         }
+        if (loadGen !== pdfLoadGeneration) return;
 
         document.getElementById('pageCountBadge').innerText = `Page 1 of ${currentPdfDoc.numPages}`;
         await renderAllPages();
-        if (preserveScroll && viewport) {
+        if (preserveScroll && viewport && loadGen === pdfLoadGeneration) {
           viewport.scrollTop = prevScrollTop;
         }
       } catch (err) {
+        if (loadGen !== pdfLoadGeneration) return;
         console.error("PDF.js render error:", err);
         viewport.innerHTML = `<div class="text-red-400 text-xs py-14">Error loading PDF preview: ${escapeHtml(err.message)}</div>`;
       }
@@ -1558,20 +1640,352 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       activeFile = fileName;
       document.getElementById('currentFileNameBadge').innerText = fileName;
       document.getElementById('latexCode').value = fileContents[fileName] || '';
+      clearEditorHighlight();
       updateDirtyUI();
       updateLineNumbers();
+      syncScroll();
     }
 
     function updateLineNumbers() {
       const code = document.getElementById('latexCode').value;
-      const lines = code.split('\\n');
-      document.getElementById('lineNumbers').innerHTML = lines.map((_, i) => i + 1).join('<br>');
-      document.getElementById('lineCount').innerText = `Lines: ${lines.length}`;
+      const lineCount = code ? code.split('\\n').length : 1;
+      const nums = new Array(lineCount);
+      for (let i = 0; i < lineCount; i++) nums[i] = i + 1;
+      document.getElementById('lineNumbers').textContent = nums.join('\\n');
+      document.getElementById('lineCount').innerText = `Lines: ${lineCount}`;
     }
 
     function syncScroll() {
       const textarea = document.getElementById('latexCode');
       document.getElementById('lineNumbers').scrollTop = textarea.scrollTop;
+      const hl = document.getElementById('editorHighlightLayer');
+      if (hl) {
+        hl.scrollTop = textarea.scrollTop;
+        hl.scrollLeft = textarea.scrollLeft;
+      }
+    }
+
+    /* OVERLEAF-STYLE INVERSE SEARCH: PDF double-click -> Source file, line & word highlight */
+    const LINE_HEIGHT_PX = 19;
+    const EDITOR_PAD_PX = 12;
+
+    function normalizePdfText(str) {
+      return String(str || '')
+        .replace(/ﬁ/g, 'fi').replace(/ﬂ/g, 'fl').replace(/ﬀ/g, 'ff')
+        .replace(/ﬃ/g, 'ffi').replace(/ﬄ/g, 'ffl')
+        .replace(/[\\u2018\\u2019]/g, "'").replace(/[\\u201c\\u201d]/g, '"')
+        .replace(/[\\u2013\\u2014]/g, '-')
+        .replace(/\\u00a0/g, ' ')
+        .trim();
+    }
+
+    function cleanClickedWord(raw) {
+      return normalizePdfText(raw)
+        .replace(/^[^\\p{L}\\p{N}_]+|[^\\p{L}\\p{N}_]+$/gu, '')
+        .trim();
+    }
+
+    function escapeRegex(s) {
+      return s.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
+    }
+
+    function buildLatexWordRegex(word, caseSensitive = false) {
+      if (!word) return null;
+      // Tolerate optional \\allowbreak around hyphens (e.g. BanglaSentEmo\\allowbreak-55K)
+      const parts = word.split('-').map(escapeRegex);
+      const pattern = parts.join('(?:\\\\\\\\allowbreak\\\\s*-\\\\s*|-\\\\s*\\\\\\\\allowbreak\\\\s*|-+)');
+      return new RegExp(pattern, caseSensitive ? 'g' : 'gi');
+    }
+
+    function findWordInLine(lineText, word) {
+      if (!word || !lineText) return null;
+      for (const cs of [true, false]) {
+        const re = buildLatexWordRegex(word, cs);
+        if (!re) continue;
+        let m;
+        let firstHit = null;
+        while ((m = re.exec(lineText)) !== null) {
+          if (!firstHit) firstHit = { start: m.index, end: m.index + m[0].length };
+          const prev = m.index > 0 ? lineText[m.index - 1] : '';
+          const next = (m.index + m[0].length < lineText.length) ? lineText[m.index + m[0].length] : '';
+          const leftOk = !/[\\p{L}\\p{N}]/u.test(prev);
+          const rightOk = !/[\\p{L}\\p{N}]/u.test(next);
+          if (leftOk && rightOk) return { start: m.index, end: m.index + m[0].length };
+        }
+        if (firstHit) return firstHit;
+      }
+      return null;
+    }
+
+    function getContextTokens(contextText, clickedWord) {
+      const cw = (clickedWord || '').toLowerCase();
+      const raw = normalizePdfText(contextText).toLowerCase();
+      const tokens = raw.match(/[\\p{L}\\p{N}]{3,}/gu) || [];
+      const seen = new Set();
+      const out = [];
+      for (const t of tokens) {
+        if (t === cw || seen.has(t)) continue;
+        seen.add(t);
+        out.push(t);
+        if (out.length >= 16) break;
+      }
+      return out;
+    }
+
+    function scoreContextAroundLine(lines, lineIdx, ctxTokens) {
+      if (!ctxTokens.length) return 0;
+      const sameLine = (lines[lineIdx] || '').toLowerCase();
+      const nearLines = [
+        lineIdx > 0 ? lines[lineIdx - 1] : '',
+        lineIdx + 1 < lines.length ? lines[lineIdx + 1] : ''
+      ].join(' ').toLowerCase();
+      let score = 0;
+      for (const tok of ctxTokens) {
+        if (sameLine.includes(tok)) score += 3;
+        else if (nearLines.includes(tok)) score += 1;
+      }
+      return score;
+    }
+
+    function isCommentLine(line) {
+      return line.trimStart().startsWith('%');
+    }
+
+    function findBestSourceMatch(syncHit, clickedWord, contextText) {
+      const ctxTokens = getContextTokens(contextText, clickedWord);
+      const word = cleanClickedWord(clickedWord);
+
+      // 1. Primary path: True SyncTeX file & line, then pinpoint clicked word nearby
+      if (syncHit && syncHit.found && syncHit.file && fileContents[syncHit.file] !== undefined) {
+        const lines = (fileContents[syncHit.file] || '').split('\\n');
+        const targetIdx = Math.max(0, Math.min(lines.length - 1, (syncHit.line || 1) - 1));
+        if (word) {
+          for (const radius of [2, 8]) {
+            let best = null;
+            const lo = Math.max(0, targetIdx - radius);
+            const hi = Math.min(lines.length - 1, targetIdx + radius);
+            for (let i = lo; i <= hi; i++) {
+              const hit = findWordInLine(lines[i], word);
+              if (!hit) continue;
+              const nonComment = isCommentLine(lines[i]) ? 0 : 1;
+              const ctxScore = scoreContextAroundLine(lines, i, ctxTokens);
+              const dist = Math.abs(i - targetIdx);
+              const rank = nonComment * 1000 + ctxScore * 10 - dist;
+              if (!best || rank > best.rank) {
+                best = { file: syncHit.file, lineIdx: i, colStart: hit.start, colEnd: hit.end, source: 'SyncTeX', rank };
+              }
+            }
+            if (best) return best;
+          }
+        }
+        return { file: syncHit.file, lineIdx: targetIdx, colStart: -1, colEnd: -1, source: 'SyncTeX' };
+      }
+
+      // 2. Fallback path: Context-weighted search across all project files (offline / stale SyncTeX)
+      const searchOrder = [];
+      if (activeFile && fileContents[activeFile] !== undefined) searchOrder.push(activeFile);
+      if (fileContents['main.tex'] !== undefined && !searchOrder.includes('main.tex')) searchOrder.push('main.tex');
+      for (const f of projectFiles) {
+        if (!searchOrder.includes(f) && fileContents[f] !== undefined) searchOrder.push(f);
+      }
+      if (!word && ctxTokens.length === 0) return null;
+
+      let bestMatch = null;
+      const needle = word || ctxTokens[0];
+      for (const fname of searchOrder) {
+        const lines = (fileContents[fname] || '').split('\\n');
+        const fileBonus = fname === activeFile ? 2 : (fname === 'main.tex' ? 1 : 0);
+        for (let i = 0; i < lines.length; i++) {
+          const hit = findWordInLine(lines[i], needle);
+          if (!hit) continue;
+          const nonComment = isCommentLine(lines[i]) ? 0 : 1;
+          const ctxScore = scoreContextAroundLine(lines, i, ctxTokens);
+          const exactCase = lines[i].slice(hit.start, hit.end) === needle ? 1 : 0;
+          const rank = nonComment * 10000 + ctxScore * 50 + exactCase * 5 + fileBonus;
+          if (!bestMatch || rank > bestMatch.rank) {
+            bestMatch = { file: fname, lineIdx: i, colStart: hit.start, colEnd: hit.end, source: 'Text Match', rank };
+          }
+        }
+      }
+      return bestMatch;
+    }
+
+    function clearEditorHighlight() {
+      if (highlightTimer) {
+        clearTimeout(highlightTimer);
+        highlightTimer = null;
+      }
+      const band = document.getElementById('editorHighlightBand');
+      const textPre = document.getElementById('editorHighlightText');
+      if (band) {
+        band.classList.add('hidden');
+        band.classList.remove('fading');
+      }
+      if (textPre) textPre.innerHTML = '';
+    }
+
+    function applyEditorHighlight(code, lineIdx, colStart, colEnd) {
+      const band = document.getElementById('editorHighlightBand');
+      const textPre = document.getElementById('editorHighlightText');
+      if (!band || !textPre) return;
+
+      const lines = code.split('\\n');
+      const clampedLine = Math.max(0, Math.min(lines.length - 1, lineIdx));
+      band.style.top = (EDITOR_PAD_PX + clampedLine * LINE_HEIGHT_PX) + 'px';
+      band.style.height = LINE_HEIGHT_PX + 'px';
+      band.classList.remove('hidden', 'fading');
+      void band.offsetWidth; // restart CSS pulse animation
+      band.classList.add('fading');
+
+      if (colStart >= 0 && colEnd > colStart) {
+        const htmlLines = new Array(lines.length);
+        for (let i = 0; i < lines.length; i++) {
+          if (i === clampedLine) {
+            const ln = lines[i];
+            const a = Math.max(0, Math.min(ln.length, colStart));
+            const b = Math.max(a, Math.min(ln.length, colEnd));
+            htmlLines[i] = escapeHtml(ln.slice(0, a))
+              + `<span class="hl-word fading">${escapeHtml(ln.slice(a, b))}</span>`
+              + escapeHtml(ln.slice(b));
+          } else {
+            htmlLines[i] = escapeHtml(lines[i]);
+          }
+        }
+        textPre.innerHTML = htmlLines.join('\\n');
+      } else {
+        textPre.textContent = '';
+      }
+
+      if (highlightTimer) clearTimeout(highlightTimer);
+      highlightTimer = setTimeout(() => {
+        clearEditorHighlight();
+      }, 3700);
+    }
+
+    function jumpToSourceMatch(match) {
+      if (!match) return;
+      if (match.file !== activeFile) {
+        switchTab(match.file);
+      }
+      const textarea = document.getElementById('latexCode');
+      const code = textarea.value;
+      const lines = code.split('\\n');
+      const targetIdx = Math.max(0, Math.min(lines.length - 1, match.lineIdx));
+
+      let lineStartOffset = 0;
+      for (let i = 0; i < targetIdx; i++) lineStartOffset += lines[i].length + 1;
+      const targetLineLen = lines[targetIdx].length;
+      const selStart = match.colStart >= 0 ? lineStartOffset + Math.min(targetLineLen, match.colStart) : lineStartOffset;
+      const selEnd = match.colEnd > match.colStart ? lineStartOffset + Math.min(targetLineLen, match.colEnd) : lineStartOffset + targetLineLen;
+
+      // Scroll vertically so target line sits comfortably near upper third of editor
+      const desiredTop = Math.max(0, EDITOR_PAD_PX + targetIdx * LINE_HEIGHT_PX - Math.round(textarea.clientHeight * 0.35));
+      textarea.scrollTop = desiredTop;
+
+      // Scroll horizontally only when matched column lies outside current view
+      if (match.colStart > 0) {
+        const estX = Math.max(0, match.colStart * 7.2 - textarea.clientWidth * 0.35);
+        textarea.scrollLeft = match.colStart * 7.2 > textarea.clientWidth * 0.75 ? estX : 0;
+      } else {
+        textarea.scrollLeft = 0;
+      }
+
+      applyEditorHighlight(code, targetIdx, match.colStart, match.colEnd);
+      try {
+        textarea.focus({ preventScroll: true });
+        textarea.setSelectionRange(selStart, selEnd);
+      } catch (e) {}
+      syncScroll();
+
+      const footer = document.getElementById('syncFooterStatus');
+      if (footer) {
+        footer.className = "text-amber-300 flex items-center gap-1 font-sans whitespace-nowrap truncate";
+        footer.innerText = `Jumped: ${match.file}:${targetIdx + 1} (${match.source})`;
+      }
+    }
+
+    function extractPdfDoubleClickContext(e) {
+      let selectedText = '';
+      try {
+        const sel = window.getSelection();
+        if (sel) selectedText = sel.toString().trim();
+      } catch (err) {}
+
+      let span = (e.target && e.target.nodeType === 1) ? e.target.closest('.textLayer span') : null;
+      if (!span) {
+        // Fallback when clicking slightly between glyphs inside textLayer
+        try {
+          const range = document.caretRangeFromPoint ? document.caretRangeFromPoint(e.clientX, e.clientY) : null;
+          if (range && range.startContainer && range.startContainer.parentElement) {
+            span = range.startContainer.parentElement.closest('.textLayer span');
+          }
+        } catch (err) {}
+      }
+
+      let contextText = '';
+      if (span) {
+        const parts = [];
+        let prev = span.previousElementSibling;
+        for (let i = 0; i < 4 && prev; i++, prev = prev.previousElementSibling) {
+          parts.unshift(prev.textContent || '');
+        }
+        parts.push(span.textContent || '');
+        let next = span.nextElementSibling;
+        for (let i = 0; i < 4 && next; i++, next = next.nextElementSibling) {
+          parts.push(next.textContent || '');
+        }
+        contextText = parts.join(' ');
+      }
+      if (!selectedText && span) {
+        const tokens = normalizePdfText(span.textContent || '').split(/\\s+/).filter(Boolean);
+        if (tokens.length === 1) selectedText = tokens[0];
+        else if (tokens.length > 1) selectedText = tokens[0];
+      }
+      return { clickedWord: selectedText, contextText };
+    }
+
+    async function handlePdfDoubleClick(e) {
+      const wrapper = e.target && e.target.closest ? e.target.closest('.page-wrapper') : null;
+      const container = wrapper ? wrapper.closest('.pdf-page-container') : null;
+      if (!wrapper || !container || !currentPdfDoc) return;
+
+      const pageNum = parseInt(container.dataset.pageNum || '0', 10);
+      if (pageNum < 1) return;
+
+      const rect = wrapper.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      let pageW = firstPageUnscaledWidth || 595;
+      let pageH = pageW * 1.414;
+      try {
+        const page = await currentPdfDoc.getPage(pageNum);
+        const vp = page.getViewport({ scale: 1 });
+        pageW = vp.width;
+        pageH = vp.height;
+      } catch (err) {}
+
+      const xBp = ((e.clientX - rect.left) / rect.width) * pageW;
+      const yBp = ((e.clientY - rect.top) / rect.height) * pageH;
+      const { clickedWord, contextText } = extractPdfDoubleClickContext(e);
+
+      let syncHit = null;
+      if (backendOnline && currentProjectId) {
+        try {
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 900);
+          const url = `${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/synctex?page=${pageNum}&x=${xBp.toFixed(2)}&y=${yBp.toFixed(2)}`;
+          const res = await fetch(url, { signal: ctrl.signal });
+          clearTimeout(tid);
+          if (res.ok) syncHit = await res.json();
+        } catch (err) {}
+      }
+
+      const match = findBestSourceMatch(syncHit, clickedWord, contextText);
+      if (match) {
+        jumpToSourceMatch(match);
+      } else if (clickedWord) {
+        showToast("Source Match Not Found", `"${cleanClickedWord(clickedWord) || clickedWord}" not found in source files.`, false);
+      }
     }
 
     async function triggerCompile(isAuto = false, force = false) {
@@ -1738,18 +2152,19 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         if (!res.ok) throw new Error(`Export failed (HTTP ${res.status})`);
         const data = await res.json();
 
-        const dlRes = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(projId)}/download/${type}`);
-        if (dlRes.ok) {
-          const blob = await dlRes.blob();
-          triggerBlobDownload(blob, filename);
-        }
-
         if (data.success) {
           showToast(
             type === 'zip' ? "Overleaf ZIP Saved to Downloads!" : "PDF Saved to Downloads!",
             type === 'zip' ? data.zip_file : data.pdf_file,
             true
           );
+          return;
+        }
+        // Fallback browser download only if direct filesystem save didn't report success
+        const dlRes = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(projId)}/download/${type}`);
+        if (dlRes.ok) {
+          const blob = await dlRes.blob();
+          triggerBlobDownload(blob, filename);
         }
       } catch (err) {
         if (type === 'pdf' && currentPdfBase64 && (projId === currentProjectId || projectsList.length <= 1)) {
@@ -1777,7 +2192,8 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       toast.classList.remove('translate-y-[-140px]', 'opacity-0', 'pointer-events-none');
       toast.classList.add('translate-y-0', 'opacity-100');
 
-      setTimeout(() => {
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
         toast.classList.add('translate-y-[-140px]', 'opacity-0', 'pointer-events-none');
         toast.classList.remove('translate-y-0', 'opacity-100');
       }, 5000);
@@ -1796,15 +2212,16 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
     }
 
     async function switchProject(projId, opts = {}) {
+      const reqProjId = projId;
       const statusText = document.getElementById('statusText');
       if (statusText) statusText.innerText = `Loading...`;
 
       try {
-        const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(projId)}`, { cache: 'no-store' });
+        const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(reqProjId)}`, { cache: 'no-store' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
 
-        currentProjectId = data.id || projId;
+        currentProjectId = data.id || reqProjId;
         projectFiles = data.files || ['main.tex', 'references.bib'];
         fileContents = data.file_contents || {
           "main.tex": data.code || '',
@@ -1815,6 +2232,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         conflictPaused = false;
         conflictFilename = null;
         dismissConflictBanner();
+        clearEditorHighlight();
 
         if (!projectFiles.includes(activeFile)) {
           activeFile = projectFiles.includes('main.tex') ? 'main.tex' : projectFiles[0];
@@ -1824,6 +2242,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         document.getElementById('latexCode').value = fileContents[activeFile] || '';
         updateDirtyUI();
         updateLineNumbers();
+        syncScroll();
         updateStudioProjectHeader();
 
         try {
@@ -1865,7 +2284,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
     async function submitNewProject() {
       const name = document.getElementById('newProjName').value.trim();
       const template = document.getElementById('newProjTemplate').value;
-      if (!name) return alert("Please enter a project name");
+      if (!name) return showErrorDrawer("Please enter a project name.");
 
       const btn = document.getElementById('submitNewProjBtn');
       btn.disabled = true;
@@ -1885,7 +2304,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         switchToStudioView(data.id);
         showToast("New Project Created!", data.name, false);
       } catch (err) {
-        alert("Failed to create project: " + err.message);
+        showErrorDrawer("Failed to create project: " + err.message);
       } finally {
         btn.disabled = false;
         btn.innerText = "Create & Open";
@@ -1894,11 +2313,32 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
 
     function copyCode() {
       const code = document.getElementById('latexCode').value;
-      navigator.clipboard.writeText(code).then(() => {
-        const btnText = document.getElementById('copyBtnText');
+      const btnText = document.getElementById('copyBtnText');
+      const done = () => {
         btnText.innerText = 'Copied!';
         setTimeout(() => { btnText.innerText = 'Copy'; }, 2000);
-      });
+      };
+      const fallback = () => {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = code;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+          if (ok) done();
+          else showToast("Copy Failed", "Select text in editor and press Ctrl+C.", false);
+        } catch (e) {
+          showToast("Copy Failed", "Select text in editor and press Ctrl+C.", false);
+        }
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(code).then(done).catch(fallback);
+      } else {
+        fallback();
+      }
     }
 
     window.addEventListener('DOMContentLoaded', init);
@@ -1907,7 +2347,8 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
 </html>
 """
 
-    rendered_html = html_template.replace("__API_BASE__", safe_js_json(api_base_url))
+    rendered_html = html_template.replace("__PROJECTS_ROOT_LABEL__", runtime_root_label)
+    rendered_html = rendered_html.replace("__API_BASE__", safe_js_json(api_base_url))
     rendered_html = rendered_html.replace("__CURRENT_PROJ_ID__", safe_js_json(project_id))
     rendered_html = rendered_html.replace("__PROJECTS_LIST__", safe_js_json(projects))
     rendered_html = rendered_html.replace("__PDF_BASE64__", safe_js_json(pdf_base64))
@@ -1916,9 +2357,8 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
     rendered_html = rendered_html.replace("__FILE_CONTENTS__", safe_js_json(file_contents))
     rendered_html = rendered_html.replace("__FILE_HASHES__", safe_js_json(file_hashes))
     rendered_html = rendered_html.replace("__PDF_VIEWER_CSS__", pdf_css_content)
+    rendered_html = rendered_html.replace("__PDF_JS_WORKER__", pdf_worker_content)
     rendered_html = rendered_html.replace("__PDF_JS_CORE__", pdf_js_content)
-    rendered_html = rendered_html.replace("__INLINED_WORKER_SOURCE__", safe_js_json(pdf_worker_content))
-    rendered_html = rendered_html.replace("Dynamic Workspaces", runtime_root_label)
     return rendered_html, project_id, p_dir, ws
 
 

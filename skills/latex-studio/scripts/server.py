@@ -354,7 +354,7 @@ def rename_project(project_id: str, req: RenameProjectRequest):
         raise HTTPException(status_code=400, detail="New project name cannot be empty")
 
     new_slug = new_title.lower().replace(" ", "_").replace("-", "_")
-    new_slug = "".join(c for c in new_slug if c.isalnum() or c == "_")
+    new_slug = "".join(c for c in new_slug if c.isalnum() or c == "_").lstrip(".")
     if not new_slug:
         new_slug = p_dir.name
 
@@ -362,9 +362,15 @@ def rename_project(project_id: str, req: RenameProjectRequest):
     final_dir = p_dir
     if new_slug != p_dir.name:
         cand_dir = p_dir.parent / new_slug
-        if not cand_dir.exists():
+        is_case_only = cand_dir.name.lower() == p_dir.name.lower()
+        if is_case_only or not cand_dir.exists():
             try:
-                p_dir.rename(cand_dir)
+                if is_case_only and os.name == "nt":
+                    tmp_dir = p_dir.parent / f".ren_{os.getpid()}_{int(time.time() * 1000)}"
+                    p_dir.rename(tmp_dir)
+                    tmp_dir.rename(cand_dir)
+                else:
+                    p_dir.rename(cand_dir)
                 final_id = new_slug
                 final_dir = cand_dir
                 runtime_utils.update_conversation_project_id(p_dir.name, final_id)
@@ -468,7 +474,13 @@ def duplicate_project(project_id: str):
         idx += 1
 
     try:
-        shutil.copytree(str(p_dir), str(target))
+        shutil.copytree(
+            str(p_dir),
+            str(target),
+            ignore=shutil.ignore_patterns(
+                "latex_studio.html", "*.html", "*.htm", ".trash", "__pycache__", "*.synctex", "*.synctex.gz"
+            ),
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to duplicate project: {e}")
 
@@ -578,6 +590,23 @@ def get_project(project_id: str):
         "downloads_dir": str(PRIMARY_DOWNLOADS_DIR),
     }
 
+@app.get("/api/projects/{project_id}/synctex")
+def synctex_lookup(project_id: str, page: int, x: float, y: float):
+    """Inverse search: maps PDF coordinates (page, x_bp, y_bp from top-left) to source file & line."""
+    global last_heartbeat_time
+    last_heartbeat_time = time.time()
+
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
+        raise HTTPException(status_code=404, detail="Project not found")
+    if page < 1:
+        raise HTTPException(status_code=400, detail="Page must be >= 1")
+
+    hit = runtime_utils.resolve_synctex_location(p_dir, page, x, y)
+    if not hit:
+        return {"found": False}
+    return {"found": True, **hit}
+
 @app.post("/api/compile")
 def compile_project(req: CompileRequest):
     global last_heartbeat_time
@@ -625,14 +654,12 @@ def compile_project(req: CompileRequest):
                 },
             )
 
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(target_path, "w", encoding="utf-8") as f:
-        f.write(req.code)
+    runtime_utils.write_text_preserving_eol(target_path, req.code)
 
     new_file_state = runtime_utils.get_file_state(target_path)
     main_tex = p_dir / "main.tex"
     proc, compile_time = runtime_utils.compile_tex_with_tectonic(
-        TECTONIC_BIN, main_tex, p_dir, prefer_cached=True
+        TECTONIC_BIN, main_tex, p_dir, prefer_cached=True, synctex=True
     )
 
     pdf_path = p_dir / "main.pdf"

@@ -29,7 +29,7 @@ def compile_project(project_name: str, workspace_dir: Path = None):
 
     print(f"Compiling {tex_file} using {runtime_utils.get_tectonic_version(TECTONIC_BIN)}...")
     proc, dt = runtime_utils.compile_tex_with_tectonic(
-        TECTONIC_BIN, tex_file, p_dir, prefer_cached=False
+        TECTONIC_BIN, tex_file, p_dir, prefer_cached=True, synctex=True
     )
 
     pdf_file = p_dir / "main.pdf"

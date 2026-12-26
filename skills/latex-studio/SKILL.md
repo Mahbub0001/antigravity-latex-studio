@@ -9,12 +9,13 @@ A full-fledged, local, AI-assisted LaTeX engineering environment inspired by Ope
 
 ## Key Capabilities
 
-1. **Split-Screen Studio**: Responsive left-pane LaTeX editor with dynamic multi-file tabs (`main.tex`, `references.bib`, `sections/*.tex`, etc.) and right-pane crisp vector PDF preview rendered with PDF.js selectable text layer, fit-width scaling, debounced zoom, and real-time live auto-compile.
-2. **Disk-Sync & Conflict Protection**: Automatic background watcher (`GET /api/projects/{id}/status`) checks SHA-256 hashes every 3 seconds and on tab focus. Clean tabs auto-reload external agent edits immediately; dirty tabs with unsaved user edits pause auto-compile and show a Conflict Banner (`Load Disk Version` / `Overwrite Disk`) backed by optimistic concurrency (`HTTP 409`).
-3. **Dedicated Projects Dashboard**: Overleaf-grade dashboard to manage, rename, duplicate, delete, and download all local LaTeX projects with workspace-scoped project creation (`workspace_dir`).
-4. **Instant XeTeX Compilation**: Powered by standalone Tectonic XeTeX engine (UTF-8 safe, tries offline cache `-C` first and auto-retries online on cache miss).
-5. **Clean Overleaf ZIP Export**: Automatically excludes `latex_studio.html`, `*.html`, `metadata.json`, `.trash`, `.git`, and temporary build artifacts.
-6. **Side Panel Integration**: Seamlessly displays directly inside Antigravity's auxiliary side panel.
+1. **Split-Screen Studio**: Responsive left-pane LaTeX editor with dynamic multi-file tabs (`main.tex`, `references.bib`, `sections/*.tex`, etc., skipping files > 1 MB) and fixed line metrics for zero drift. Right pane renders crisp vector PDFs via fully inlined PDF.js (in-process `globalThis.pdfjsWorker`, zero `blob:` URLs — works inside sandboxed `null`-origin iframes and offline).
+2. **Overleaf-Style Inverse Search (PDF → Code)**: Double-click any word/line in the PDF preview to jump straight to its source file and line with a pulsing highlight. Powered by Tectonic `--synctex` (`GET /api/projects/{id}/synctex`) with an offline/stale context-weighted text-matcher fallback (handles `\allowbreak`, ligatures, comments, duplicate words, and `\input` multi-file projects).
+3. **Disk-Sync & Conflict Protection**: Automatic background watcher (`GET /api/projects/{id}/status`) checks SHA-256 hashes every 3 seconds and on tab focus (race-guarded per project & PDF load generation). Clean tabs auto-reload external agent edits immediately; dirty tabs pause auto-compile and show a Conflict Banner (`Load Disk Version` / `Overwrite Disk`) backed by optimistic concurrency (`HTTP 409`).
+4. **Dedicated Projects Dashboard**: Overleaf-grade dashboard to manage, rename (including Windows case-only renames), duplicate (excluding HTML/`.trash`/SyncTeX files), delete, and download projects with workspace-scoped creation (`workspace_dir`).
+5. **Instant XeTeX Compilation**: Powered by standalone Tectonic XeTeX engine (UTF-8 safe, `--synctex` enabled, preserves CRLF/LF line endings, tries offline cache `-C` first and auto-retries online on cache miss).
+6. **Clean Overleaf ZIP Export**: Automatically excludes `latex_studio.html`, `*.html`, `metadata.json`, `*.synctex*`, `.trash`, `.git`, and temporary build artifacts.
+7. **Side Panel Integration**: Seamlessly displays directly inside Antigravity's auxiliary side panel and standalone browser artifacts.
 
 ## Mandatory Side Panel Display Instructions
 

@@ -28,10 +28,10 @@ Whenever the user asks to write, edit, format, compile, or view LaTeX documents,
    - The studio backend automatically chooses a free, non-excluded port (defaulting to `17357` or fallback) and persists it to `runtime_state.json`. Never hardcode port `7357`.
    - To ensure the standalone backend is running, execute `python ~/.gemini/config/plugins/latex-studio/skills/latex-studio/scripts/ensure_server.py` (which outputs JSON containing the active `"url"`).
 
-5. **Instant XeTeX Compilation**:
-   - Uses the standalone Tectonic XeTeX engine (UTF-8 safe; tries offline cache `-C` first, automatically retries online on cache miss):
+5. **Instant XeTeX Compilation & Inverse Search**:
+   - Uses the standalone Tectonic XeTeX engine (UTF-8 safe, `--synctex` enabled, preserves CRLF/LF line endings; tries offline cache `-C` first, automatically retries online on cache miss):
      `python ~/.gemini/config/plugins/latex-studio/skills/latex-studio/scripts/compile.py --project <project_name> --workspace <workspace_root>`
-   - Compiles in ~0.3-1.5s into authentic vector PDFs.
+   - Compiles in ~0.3-2.5s into authentic vector PDFs plus `main.synctex.gz` so double-clicking any word in the PDF jumps to and highlights the source line (`GET /api/projects/<project_name>/synctex`, with automatic offline context-matcher fallback).
 
 6. **Exports & Downloads**:
-   - PDFs and clean Overleaf-ready ZIP archives (automatically excluding `latex_studio.html`, `*.html`, `metadata.json`, `.trash`, `.git`, and build temp files) are exported directly to the user's system Downloads folder via MCP tool `export_latex_project` or HTTP `POST <active_url>/api/projects/<project_name>/export-downloads`.
+   - PDFs and clean Overleaf-ready ZIP archives (automatically excluding `latex_studio.html`, `*.html`, `metadata.json`, `*.synctex*`, `.trash`, `.git`, and build temp files) are exported directly to the user's system Downloads folder via MCP tool `export_latex_project` or HTTP `POST <active_url>/api/projects/<project_name>/export-downloads`.

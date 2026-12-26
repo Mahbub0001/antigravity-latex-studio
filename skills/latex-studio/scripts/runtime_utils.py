@@ -1,4 +1,5 @@
 import datetime
+import gzip
 import hashlib
 import json
 import os
@@ -26,6 +27,7 @@ FIXED_API_PORTS = [17357, 17358, 17359, 27357, 27358, 37357, 47357, 8757, 9857, 
 CANDIDATE_PORTS = FIXED_API_PORTS
 
 EDITABLE_EXTENSIONS = {".tex", ".bib", ".cls", ".sty", ".txt", ".md", ".bst", ".def", ".cfg"}
+MAX_EDITABLE_FILE_BYTES = 1_000_000
 IGNORED_DIR_NAMES = {".git", ".trash", "__pycache__", ".ipynb_checkpoints", "node_modules"}
 ZIP_EXCLUDED_EXTENSIONS = {
     ".aux", ".log", ".out", ".xdv", ".fls", ".fdb_latexmk",
@@ -85,12 +87,14 @@ def compile_tex_with_tectonic(
     main_tex: Path,
     p_dir: Path,
     prefer_cached: bool = True,
+    synctex: bool = True,
 ) -> Tuple[subprocess.CompletedProcess, float]:
     """Compiles main_tex inside p_dir safely with UTF-8 decoding.
     Tries offline-cached (-C) mode first for speed, and automatically retries
     online if Tectonic reports missing cached resources/packages."""
     t0 = time.time()
-    base_cmd = [tectonic_bin, str(main_tex), "--outdir", str(p_dir)]
+    synctex_flag = ["--synctex"] if synctex else []
+    base_cmd = [tectonic_bin, *synctex_flag, str(main_tex), "--outdir", str(p_dir)]
     run_kwargs = dict(
         capture_output=True,
         text=True,
@@ -100,7 +104,7 @@ def compile_tex_with_tectonic(
     )
 
     if prefer_cached:
-        proc = subprocess.run([tectonic_bin, "-C", str(main_tex), "--outdir", str(p_dir)], **run_kwargs)
+        proc = subprocess.run([tectonic_bin, "-C", *synctex_flag, str(main_tex), "--outdir", str(p_dir)], **run_kwargs)
         if proc.returncode == 0:
             return proc, round(time.time() - t0, 2)
         combined = ((proc.stderr or "") + "\n" + (proc.stdout or "")).lower()
@@ -124,6 +128,170 @@ def compile_tex_with_tectonic(
 
     proc = subprocess.run(base_cmd, **run_kwargs)
     return proc, round(time.time() - t0, 2)
+
+
+def write_text_preserving_eol(path: Path, text: str) -> None:
+    """Writes UTF-8 text while preserving the existing file's CRLF/LF line endings."""
+    eol = "\n"
+    if path.exists():
+        try:
+            raw = path.read_bytes()
+            if b"\r\n" in raw and raw.count(b"\r\n") >= raw.count(b"\n") - raw.count(b"\r\n"):
+                eol = "\r\n"
+        except Exception:
+            pass
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    out = normalized.replace("\n", eol) if eol != "\n" else normalized
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(out)
+
+
+_SYNCTEX_REC_RE = re.compile(
+    r"^([\[\(hvkxg$])(\d+),(\d+):(-?\d+),(-?\d+)(?::(-?\d+),(-?\d+)(?:,(-?\d+))?)?"
+)
+
+
+def _open_synctex_text(p_dir: Path) -> Optional[str]:
+    gz_path = p_dir / "main.synctex.gz"
+    plain_path = p_dir / "main.synctex"
+    try:
+        if gz_path.exists():
+            with gzip.open(gz_path, "rt", encoding="utf-8", errors="replace") as f:
+                return f.read()
+        if plain_path.exists():
+            return plain_path.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return None
+    return None
+
+
+def resolve_synctex_location(
+    p_dir: Path, page: int, x_bp: float, y_bp: float
+) -> Optional[Dict]:
+    """Maps a PDF point (1-indexed page, PDF bp from top-left) to project file & line via SyncTeX.
+    shortcut: re-parses main.synctex.gz per double-click; cache by (mtime, size) if huge PDFs lag."""
+    if not p_dir or page < 1:
+        return None
+    raw = _open_synctex_text(p_dir)
+    if not raw:
+        return None
+
+    base = p_dir.resolve()
+    inputs: Dict[str, str] = {}
+    mag = 1000.0
+    unit = 1.0
+    x_off = 0.0
+    y_off = 0.0
+    in_page = False
+    target_open = f"{{{page}"
+    target_close = f"}}{page}"
+    bp_factor = (72.0 / 72.27) / 65536.0
+
+    # Lower score is better: (priority, area_or_dist)
+    # priority 0: click inside leaf hbox/math/void-hbox; 1: near leaf record; 2: inside container vbox
+    best: Optional[Tuple[int, float, str, int]] = None
+
+    for line in raw.splitlines():
+        if not in_page:
+            if line.startswith("Input:"):
+                parts = line.split(":", 2)
+                if len(parts) == 3 and parts[2].strip():
+                    tag = parts[1].strip()
+                    raw_path = parts[2].strip().replace("\\", "/")
+                    try:
+                        cand = Path(raw_path)
+                        if not cand.is_absolute():
+                            cand = base / cand
+                        resolved = cand.resolve()
+                        rel = resolved.relative_to(base).as_posix()
+                        if resolved.suffix.lower() in EDITABLE_EXTENSIONS and resolved.exists():
+                            inputs[tag] = rel
+                    except Exception:
+                        continue
+            elif line.startswith("Magnification:"):
+                try:
+                    mag = float(line.split(":", 1)[1].strip()) or 1000.0
+                except Exception:
+                    pass
+            elif line.startswith("Unit:"):
+                try:
+                    unit = float(line.split(":", 1)[1].strip()) or 1.0
+                except Exception:
+                    pass
+            elif line.startswith("X Offset:"):
+                try:
+                    x_off = float(line.split(":", 1)[1].strip())
+                except Exception:
+                    pass
+            elif line.startswith("Y Offset:"):
+                try:
+                    y_off = float(line.split(":", 1)[1].strip())
+                except Exception:
+                    pass
+            elif line == target_open:
+                in_page = True
+            continue
+
+        if line == target_close:
+            break
+        m = _SYNCTEX_REC_RE.match(line)
+        if not m:
+            continue
+        kind, tag, lno_s, xs, ys, ws, hs, ds = m.groups()
+        rel_file = inputs.get(tag)
+        if not rel_file:
+            continue
+        lno = int(lno_s)
+        if lno <= 0:
+            continue
+
+        scale = unit * (mag / 1000.0) * bp_factor
+        rx = (int(xs) + x_off) * scale
+        ry = (int(ys) + y_off) * scale
+        rw = int(ws) * scale if ws is not None else 0.0
+        rh = int(hs) * scale if hs is not None else 0.0
+        rd = int(ds) * scale if ds is not None else 0.0
+
+        # Skip degenerate zero/negative container boxes at page margins for distance matching
+        if kind in ("(", "h") and rw > 0 and (rh + rd) >= 0:
+            top = ry - max(rh, 1.0) - 2.5
+            bot = ry + max(rd, 2.0) + 2.5
+            left = rx - 2.5
+            right = rx + rw + 2.5
+            if left <= x_bp <= right and top <= y_bp <= bot:
+                area = max(rw, 1.0) * max(rh + rd, 1.0)
+                cand = (0, area, rel_file, lno)
+                if best is None or cand < best:
+                    best = cand
+                continue
+            dx = max(left - x_bp, 0.0, x_bp - right)
+            dy = max(top - y_bp, 0.0, y_bp - bot)
+            dist = (dx * dx + dy * dy) ** 0.5
+            if dist <= 36.0:
+                cand = (1, dist, rel_file, lno)
+                if best is None or cand < best:
+                    best = cand
+        elif kind in ("x", "k", "g", "$", "v"):
+            dx = abs(rx - x_bp)
+            dy = abs(ry - y_bp) * 2.0
+            dist = (dx * dx + dy * dy) ** 0.5
+            if dist <= 48.0:
+                cand = (1, dist, rel_file, lno)
+                if best is None or cand < best:
+                    best = cand
+        elif kind == "[" and rw > 0 and (rh + rd) > 0:
+            top = ry - rh
+            bot = ry + rd
+            if rx <= x_bp <= (rx + rw) and top <= y_bp <= bot:
+                area = rw * (rh + rd)
+                cand = (2, area, rel_file, lno)
+                if best is None or cand < best:
+                    best = cand
+
+    if best is None:
+        return None
+    return {"file": best[2], "line": best[3], "match_kind": ["box", "near", "vbox"][best[0]]}
 
 
 def compute_file_sha256(path: Path) -> str:
@@ -195,6 +363,11 @@ def list_project_text_files(p_dir: Path) -> List[str]:
                 continue
             fp = Path(root) / fname
             if fp.suffix.lower() in EDITABLE_EXTENSIONS:
+                try:
+                    if fp.stat().st_size > MAX_EDITABLE_FILE_BYTES:
+                        continue
+                except Exception:
+                    continue
                 rel = fp.relative_to(base).as_posix()
                 files.append(rel)
 
