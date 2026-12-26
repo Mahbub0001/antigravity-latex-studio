@@ -1,7 +1,5 @@
 import argparse
-import subprocess
 import sys
-import time
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -29,11 +27,10 @@ def compile_project(project_name: str, workspace_dir: Path = None):
         print(f"Error: main.tex not found in {p_dir}")
         sys.exit(1)
 
-    print(f"Compiling {tex_file} using Tectonic XeTeX...")
-    t0 = time.time()
-    cmd = [TECTONIC_BIN, str(tex_file), "--outdir", str(p_dir)]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    dt = round(time.time() - t0, 2)
+    print(f"Compiling {tex_file} using {runtime_utils.get_tectonic_version(TECTONIC_BIN)}...")
+    proc, dt = runtime_utils.compile_tex_with_tectonic(
+        TECTONIC_BIN, tex_file, p_dir, prefer_cached=False
+    )
 
     pdf_file = p_dir / "main.pdf"
     if proc.returncode == 0 and pdf_file.exists():
@@ -42,7 +39,7 @@ def compile_project(project_name: str, workspace_dir: Path = None):
     else:
         print(f"Compilation failed in {dt}s:")
         print(proc.stderr or proc.stdout)
-        sys.exit(proc.returncode)
+        sys.exit(proc.returncode or 1)
 
 
 if __name__ == "__main__":

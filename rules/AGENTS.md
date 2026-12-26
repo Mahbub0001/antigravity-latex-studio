@@ -16,18 +16,22 @@ Whenever the user asks to write, edit, format, compile, or view LaTeX documents,
      and the artifact link `[latex_studio.html](file:///<artifact_dir>/latex_studio.html)` so the user can open it with one click.
 
 2. **Workspace Location**:
-   - Projects are stored under `<workspace_root>/projects/<project_name>/` (or `<workspace_root>/<project_name>/`). When calling MCP tools (`create_latex_project`, `list_latex_projects`), pass `workspace_dir="<workspace_root>"`.
-   - Each project contains: `main.tex`, `references.bib`, and a `figures/` folder.
+   - Projects are stored under `<workspace_root>/projects/<project_name>/` (or `<workspace_root>/<project_name>/`). When calling MCP tools (`create_latex_project`, `list_latex_projects`), ALWAYS pass `workspace_dir="<workspace_root>"` so projects are created inside the active workspace instead of a fallback folder.
+   - Each project contains: `main.tex`, `references.bib`, optional subdirectories like `sections/`, and a `figures/` folder. The studio exposes dynamic scrollable tabs for all editable project text files (`.tex`, `.bib`, `.sty`, `.cls`, `.bst`, etc.).
    - Any uploaded figures or images should be saved in `figures/` and referenced via `\includegraphics[...]{figures/<filename>}`.
 
-3. **Server Lifecycle Management (Dynamic Port)**:
+3. **Disk-Sync & Optimistic Concurrency (No Stale Overwrites)**:
+   - The studio polls `GET /api/projects/<project_id>/status` every 3s (and on tab focus) using SHA-256 hashes. Clean tabs automatically reload external edits and updated PDFs; dirty tabs pause auto-compile and surface a Conflict Banner (`Load Disk Version` / `Overwrite Disk`) backed by `HTTP 409` on `POST /api/compile`.
+   - When you update project files on disk via `edit_file`/`write_file`, recompile via `compile.py` (with `--workspace`) so the PDF stays in sync with disk.
+
+4. **Server Lifecycle Management (Dynamic Port)**:
    - The studio backend automatically chooses a free, non-excluded port (defaulting to `17357` or fallback) and persists it to `runtime_state.json`. Never hardcode port `7357`.
    - To ensure the standalone backend is running, execute `python ~/.gemini/config/plugins/latex-studio/skills/latex-studio/scripts/ensure_server.py` (which outputs JSON containing the active `"url"`).
 
-4. **Instant XeTeX Compilation**:
-   - Uses the standalone Tectonic XeTeX engine:
+5. **Instant XeTeX Compilation**:
+   - Uses the standalone Tectonic XeTeX engine (UTF-8 safe; tries offline cache `-C` first, automatically retries online on cache miss):
      `python ~/.gemini/config/plugins/latex-studio/skills/latex-studio/scripts/compile.py --project <project_name> --workspace <workspace_root>`
    - Compiles in ~0.3-1.5s into authentic vector PDFs.
 
-5. **Exports & Downloads**:
-   - PDFs and clean Overleaf-ready ZIP archives are exported directly to the user's system Downloads folder via MCP tool `export_latex_project` or HTTP `POST <active_url>/api/projects/<project_name>/export-downloads`.
+6. **Exports & Downloads**:
+   - PDFs and clean Overleaf-ready ZIP archives (automatically excluding `latex_studio.html`, `*.html`, `metadata.json`, `.trash`, `.git`, and build temp files) are exported directly to the user's system Downloads folder via MCP tool `export_latex_project` or HTTP `POST <active_url>/api/projects/<project_name>/export-downloads`.

@@ -1,5 +1,6 @@
 import os
 import sys
+import json
 import time
 import base64
 import io
@@ -10,9 +11,9 @@ import threading
 from pathlib import Path
 from typing import Optional, List
 from pydantic import BaseModel
-from fastapi import FastAPI, Request, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, FileResponse, StreamingResponse, HTMLResponse
+from fastapi.responses import Response, FileResponse, StreamingResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import pypdfium2 as pdfium
 import uvicorn
@@ -25,7 +26,6 @@ import runtime_utils
 
 TECTONIC_BIN = runtime_utils.find_tectonic_bin()
 PROJECTS_ROOT = runtime_utils.DEFAULT_PROJECTS_ROOT
-PROJECTS_ROOT.mkdir(parents=True, exist_ok=True)
 DOWNLOADS_DIRS = runtime_utils.get_downloads_folders()
 PRIMARY_DOWNLOADS_DIR = DOWNLOADS_DIRS[0]
 
@@ -43,12 +43,10 @@ def inactivity_watchdog():
     start_time = time.time()
     while not is_shutting_down:
         time.sleep(2)
-        # Check if still in initial grace period
         if (time.time() - start_time) < INITIAL_GRACE_PERIOD:
             continue
-        
+
         now = time.time()
-        # If client explicitly disconnected (e.g. closed tab), wait buffer for potential reload
         if disconnect_time is not None:
             if (now - disconnect_time) > DISCONNECT_BUFFER:
                 print(f"[Watchdog] Studio tab closed. Disconnect buffer ({DISCONNECT_BUFFER}s) expired. Shutting down server gracefully.")
@@ -111,7 +109,6 @@ Detail your experimental setup and algorithms.
 \end{document}
 """,
     "report": r"""\documentclass[12pt]{article}
-\usepackage[utf8]{inputenc}
 \usepackage{amsmath,amssymb}
 \usepackage{graphicx}
 \usepackage{geometry}
@@ -166,10 +163,13 @@ class CompileRequest(BaseModel):
     project_id: str
     code: str
     filename: str = "main.tex"
+    expected_hash: Optional[str] = None
+    force: bool = False
 
 class CreateProjectRequest(BaseModel):
     name: str
     template: str = "ieee"
+    workspace_dir: str = ""
 
 class RenameProjectRequest(BaseModel):
     new_name: str
@@ -179,39 +179,59 @@ class OpenExplorerRequest(BaseModel):
     project_id: str
 
 def _resolve_project_dir(project_id: str) -> Optional[Path]:
+    if not runtime_utils.is_valid_project_id(project_id):
+        return None
     return runtime_utils.find_project_dir(project_id)
 
-def render_pdf_pages_b64(pdf_path: Path) -> List[str]:
+def _read_project_files_payload(p_dir: Path):
+    file_names = runtime_utils.list_project_text_files(p_dir)
+    files = {}
+    file_hashes = {}
+    file_mtimes = {}
+    for rel in file_names:
+        fp = p_dir / rel
+        if fp.exists() and fp.is_file():
+            try:
+                with open(fp, "r", encoding="utf-8", errors="ignore") as f:
+                    files[rel] = f.read()
+                st = runtime_utils.get_file_state(fp)
+                file_hashes[rel] = st["hash"]
+                file_mtimes[rel] = st["mtime"]
+            except Exception:
+                files[rel] = ""
+                file_hashes[rel] = ""
+                file_mtimes[rel] = 0.0
+        else:
+            files[rel] = ""
+            file_hashes[rel] = ""
+            file_mtimes[rel] = 0.0
+    return file_names, files, file_hashes, file_mtimes
+
+def _read_pdf_info(pdf_path: Path):
     if not pdf_path.exists():
-        return []
-    pdf = None
+        return "", 0, "", 0.0
+    pdf_bytes = b""
+    page_count = 0
     try:
         with open(pdf_path, "rb") as f:
             pdf_bytes = f.read()
-        pdf = pdfium.PdfDocument(pdf_bytes)
-        pages_b64 = []
-        for page in pdf:
-            img = page.render(scale=2).to_pil()
-            buf = io.BytesIO()
-            img.save(buf, format="PNG")
-            pages_b64.append(base64.b64encode(buf.getvalue()).decode("utf-8"))
-        return pages_b64
-    except Exception as e:
-        print(f"Error rendering PDF: {e}")
-        return []
-    finally:
-        if pdf is not None:
-            try:
-                pdf.close()
-            except Exception:
-                pass
+        doc = pdfium.PdfDocument(pdf_bytes)
+        page_count = len(doc)
+        doc.close()
+    except Exception:
+        page_count = 1 if pdf_bytes else 0
+    st = runtime_utils.get_file_state(pdf_path)
+    return base64.b64encode(pdf_bytes).decode("utf-8"), page_count, st["hash"], st["mtime"]
 
 def generate_overleaf_zip_bytes(p_dir: Path) -> bytes:
     zip_buf = io.BytesIO()
     with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for root, dirs, files in os.walk(p_dir):
-            for file in files:
-                if file.endswith(('.aux', '.log', '.out', '.xdv', '.fls', '.fdb_latexmk', '.bbl', '.blg')):
+            dirs[:] = [d for d in sorted(dirs) if d not in runtime_utils.IGNORED_DIR_NAMES and not d.startswith(".")]
+            for file in sorted(files):
+                if file in runtime_utils.ZIP_EXCLUDED_FILES:
+                    continue
+                if Path(file).suffix.lower() in runtime_utils.ZIP_EXCLUDED_EXTENSIONS:
                     continue
                 file_path = Path(root) / file
                 rel_path = file_path.relative_to(p_dir)
@@ -238,12 +258,12 @@ def index(request: Request):
             project_id=target_proj,
             api_base_url=base_url if base_url.startswith("http") else None,
         )
-        return rendered_html
+        return HTMLResponse(content=rendered_html, headers={"Cache-Control": "no-store"})
     except Exception:
         html_file = Path(__file__).parent / "latex_studio.html"
         if html_file.exists():
             with open(html_file, "r", encoding="utf-8") as f:
-                return f.read()
+                return HTMLResponse(content=f.read(), headers={"Cache-Control": "no-store"})
         return "<h1>LaTeX Studio</h1><p>UI initialization error.</p>"
 
 @app.get("/api/health")
@@ -252,8 +272,8 @@ def health():
     last_heartbeat_time = time.time()
     return {
         "status": "ok",
-        "engine": "Tectonic 0.17",
-        "projects_dir": str(runtime_utils.get_default_creation_root()),
+        "engine": runtime_utils.get_tectonic_version(TECTONIC_BIN),
+        "projects_dir": str(runtime_utils.get_default_creation_root(create=False)),
         "search_roots": [str(r) for r in runtime_utils.get_search_roots()],
         "downloads_dir": str(PRIMARY_DOWNLOADS_DIR)
     }
@@ -262,7 +282,7 @@ def health():
 def heartbeat():
     global last_heartbeat_time, disconnect_time
     last_heartbeat_time = time.time()
-    disconnect_time = None  # Reset disconnect countdown
+    disconnect_time = None
     return {"status": "alive", "timestamp": last_heartbeat_time}
 
 @app.post("/api/client-disconnect")
@@ -291,34 +311,63 @@ def list_projects():
     projects = runtime_utils.collect_projects_metadata()
     return {"projects": projects, "downloads_dir": str(PRIMARY_DOWNLOADS_DIR)}
 
+@app.get("/api/projects/{project_id}/status")
+def get_project_status(project_id: str):
+    """Lightweight disk-sync endpoint returning SHA-256 hashes and mtimes without PDF payload."""
+    global last_heartbeat_time
+    last_heartbeat_time = time.time()
+
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    file_names = runtime_utils.list_project_text_files(p_dir)
+    file_hashes = {}
+    file_mtimes = {}
+    for rel in file_names:
+        st = runtime_utils.get_file_state(p_dir / rel)
+        file_hashes[rel] = st["hash"]
+        file_mtimes[rel] = st["mtime"]
+
+    pdf_st = runtime_utils.get_file_state(p_dir / "main.pdf")
+    return {
+        "id": p_dir.name,
+        "files": file_names,
+        "file_hashes": file_hashes,
+        "file_mtimes": file_mtimes,
+        "pdf_hash": pdf_st["hash"],
+        "pdf_mtime": pdf_st["mtime"],
+        "has_pdf": pdf_st["exists"],
+    }
+
 @app.post("/api/projects/{project_id}/rename")
 def rename_project(project_id: str, req: RenameProjectRequest):
     global last_heartbeat_time
     last_heartbeat_time = time.time()
-    import json
-    
+
     p_dir = _resolve_project_dir(project_id)
     if not p_dir or not p_dir.exists():
         raise HTTPException(status_code=404, detail="Project not found")
-    
+
     new_title = req.new_name.strip()
     if not new_title:
         raise HTTPException(status_code=400, detail="New project name cannot be empty")
-    
+
     new_slug = new_title.lower().replace(" ", "_").replace("-", "_")
     new_slug = "".join(c for c in new_slug if c.isalnum() or c == "_")
     if not new_slug:
-        new_slug = project_id
+        new_slug = p_dir.name
 
-    final_id = project_id
+    final_id = p_dir.name
     final_dir = p_dir
-    if new_slug != project_id:
+    if new_slug != p_dir.name:
         cand_dir = p_dir.parent / new_slug
         if not cand_dir.exists():
             try:
                 p_dir.rename(cand_dir)
                 final_id = new_slug
                 final_dir = cand_dir
+                runtime_utils.update_conversation_project_id(p_dir.name, final_id)
             except Exception as e:
                 print(f"[Rename] Folder rename skipped ({e}), metadata updated.")
 
@@ -354,39 +403,39 @@ def delete_project(project_id: str):
     last_heartbeat_time = time.time()
     import gc
     import stat
-    
+
     p_dir = _resolve_project_dir(project_id)
     if not p_dir or not p_dir.exists():
         raise HTTPException(status_code=404, detail="Project not found")
-    
-    # 1. Force python garbage collection to release any internal file handles
+
     gc.collect()
-    
-    # 2. Try removing with retry and onerror handler for read-only files
+
     deleted = False
     last_err = None
-    for attempt in range(4):
+    for _ in range(4):
         try:
-            for root, dirs, files in os.walk(p_dir):
+            for root, _, files in os.walk(p_dir):
                 for f in files:
                     try:
                         os.chmod(os.path.join(root, f), stat.S_IWRITE)
                     except Exception:
                         pass
-            shutil.rmtree(str(p_dir), onerror=handle_remove_readonly)
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(str(p_dir), onexc=handle_remove_readonly)
+            else:
+                shutil.rmtree(str(p_dir), onerror=handle_remove_readonly)
             deleted = True
             break
         except Exception as e:
             last_err = e
             gc.collect()
             time.sleep(0.15)
-            
-    # 3. If Windows file lock still persists, move to .trash folder
+
     if not deleted and p_dir.exists():
         try:
             trash_dir = p_dir.parent / ".trash"
             trash_dir.mkdir(exist_ok=True)
-            trash_target = trash_dir / f"{project_id}_{int(time.time())}"
+            trash_target = trash_dir / f"{p_dir.name}_{int(time.time())}"
             shutil.move(str(p_dir), str(trash_target))
             deleted = True
             def cleanup_trash():
@@ -398,66 +447,69 @@ def delete_project(project_id: str):
             threading.Thread(target=cleanup_trash, daemon=True).start()
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Failed to delete project: {last_err or e}")
-        
-    return {"success": True, "deleted": project_id}
+
+    return {"success": True, "deleted": p_dir.name}
 
 @app.post("/api/projects/{project_id}/duplicate")
 def duplicate_project(project_id: str):
     global last_heartbeat_time
     last_heartbeat_time = time.time()
-    import json
-    
+
     p_dir = _resolve_project_dir(project_id)
     if not p_dir or not p_dir.exists():
         raise HTTPException(status_code=404, detail="Project not found")
-    
-    copy_slug = f"{project_id}_copy"
+
+    copy_slug = f"{p_dir.name}_copy"
     target = p_dir.parent / copy_slug
     idx = 1
     while target.exists():
-        copy_slug = f"{project_id}_copy_{idx}"
+        copy_slug = f"{p_dir.name}_copy_{idx}"
         target = p_dir.parent / copy_slug
         idx += 1
-    
+
     try:
         shutil.copytree(str(p_dir), str(target))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to duplicate project: {e}")
-    
-    title = f"{project_id.replace('_', ' ').title()} (Copy)"
+
+    title = f"{p_dir.name.replace('_', ' ').title()} (Copy)"
     meta_file = target / "metadata.json"
     try:
         with open(meta_file, "w", encoding="utf-8") as mf:
             json.dump({"title": title, "updated_at": time.time()}, mf, indent=2)
     except Exception:
         pass
-        
+
     return {"success": True, "id": copy_slug, "name": title}
 
 @app.post("/api/projects/new")
 def create_project(req: CreateProjectRequest):
     global last_heartbeat_time
     last_heartbeat_time = time.time()
-    
+
     slug = req.name.lower().strip().replace(" ", "_").replace("-", "_")
     slug = "".join(c for c in slug if c.isalnum() or c == "_")
     if not slug:
         slug = f"project_{int(time.time())}"
-    
-    base_root = runtime_utils.get_default_creation_root()
+
+    extra_ws = Path(req.workspace_dir) if req.workspace_dir else None
+    if extra_ws and extra_ws.exists():
+        runtime_utils.register_workspace_dir(extra_ws)
+
+    base_root = runtime_utils.get_default_creation_root(extra_dir=extra_ws, create=True)
     p_dir = base_root / slug
     if p_dir.exists():
         slug = f"{slug}_{int(time.time()) % 1000}"
         p_dir = base_root / slug
-    
+
     p_dir.mkdir(parents=True, exist_ok=True)
     (p_dir / "figures").mkdir(exist_ok=True)
-    
+
     template_code = TEMPLATES.get(req.template, TEMPLATES["blank"])
     tex_path = p_dir / "main.tex"
     with open(tex_path, "w", encoding="utf-8") as f:
         f.write(template_code)
-    
+
     bib_path = p_dir / "references.bib"
     with open(bib_path, "w", encoding="utf-8") as f:
         f.write(r"""@article{sample2026,
@@ -472,27 +524,25 @@ def create_project(req: CreateProjectRequest):
 
     meta_path = p_dir / "metadata.json"
     try:
-        import json
         with open(meta_path, "w", encoding="utf-8") as mf:
             json.dump({"title": req.name, "updated_at": time.time()}, mf, indent=2)
     except Exception:
         pass
 
-    cmd = [TECTONIC_BIN, "-C", str(tex_path), "--outdir", str(p_dir)]
-    subprocess.run(cmd, capture_output=True, text=True)
+    runtime_utils.compile_tex_with_tectonic(TECTONIC_BIN, tex_path, p_dir, prefer_cached=True)
     return {"id": slug, "name": req.name, "created": True, "path": str(p_dir)}
 
 @app.get("/api/projects/{project_id}")
 def get_project(project_id: str):
     global last_heartbeat_time
     last_heartbeat_time = time.time()
-    import json
-    
+
     p_dir = _resolve_project_dir(project_id)
     if not p_dir or not p_dir.exists():
         raise HTTPException(status_code=404, detail="Project not found")
 
-    title = project_id.replace("_", " ").title()
+    canonical_id = p_dir.name
+    title = canonical_id.replace("_", " ").title()
     meta_file = p_dir / "metadata.json"
     if meta_file.exists():
         try:
@@ -502,101 +552,117 @@ def get_project(project_id: str):
                     title = mdata["title"]
         except Exception:
             pass
-    
-    tex_path = p_dir / "main.tex"
-    code = ""
-    if tex_path.exists():
-        with open(tex_path, "r", encoding="utf-8", errors="ignore") as f:
-            code = f.read()
-    
-    bib_path = p_dir / "references.bib"
-    bib_code = ""
-    if bib_path.exists():
-        with open(bib_path, "r", encoding="utf-8", errors="ignore") as f:
-            bib_code = f.read()
 
-    pdf_path = p_dir / "main.pdf"
-    pdf_base64 = ""
-    page_count = 0
-    if pdf_path.exists():
-        try:
-            with open(pdf_path, "rb") as f:
-                pdf_bytes = f.read()
-                pdf_base64 = base64.b64encode(pdf_bytes).decode("utf-8")
-            doc = pdfium.PdfDocument(pdf_bytes)
-            page_count = len(doc)
-            doc.close()
-        except Exception:
-            page_count = 1
-    
+    file_names, files, file_hashes, file_mtimes = _read_project_files_payload(p_dir)
+    pdf_base64, page_count, pdf_hash, pdf_mtime = _read_pdf_info(p_dir / "main.pdf")
+
     figures = []
     fig_dir = p_dir / "figures"
     if fig_dir.exists():
-        figures = [f.name for f in fig_dir.iterdir() if f.is_file()]
+        figures = sorted(f.name for f in fig_dir.iterdir() if f.is_file())
 
     return {
-        "id": project_id,
+        "id": canonical_id,
         "name": title,
-        "code": code,
-        "bib_code": bib_code,
+        "code": files.get("main.tex", ""),
+        "bib_code": files.get("references.bib", ""),
+        "files": file_names,
+        "file_contents": files,
+        "file_hashes": file_hashes,
+        "file_mtimes": file_mtimes,
         "pdf_base64": pdf_base64,
+        "pdf_hash": pdf_hash,
+        "pdf_mtime": pdf_mtime,
         "figures": figures,
         "page_count": page_count,
-        "downloads_dir": str(PRIMARY_DOWNLOADS_DIR)
+        "downloads_dir": str(PRIMARY_DOWNLOADS_DIR),
     }
 
 @app.post("/api/compile")
 def compile_project(req: CompileRequest):
     global last_heartbeat_time
     last_heartbeat_time = time.time()
-    
+
+    if not runtime_utils.is_valid_project_id(req.project_id):
+        raise HTTPException(status_code=400, detail="Invalid project_id")
+
     p_dir = _resolve_project_dir(req.project_id)
     if not p_dir:
-        p_dir = runtime_utils.get_default_creation_root() / req.project_id
+        p_dir = runtime_utils.get_default_creation_root(create=True) / req.project_id
     if not p_dir.exists():
         p_dir.mkdir(parents=True, exist_ok=True)
         (p_dir / "figures").mkdir(exist_ok=True)
-    
-    target_path = p_dir / req.filename
+
+    target_path = runtime_utils.resolve_safe_project_file(p_dir, req.filename)
+    if not target_path:
+        raise HTTPException(status_code=400, detail="Invalid or unsupported filename")
+
+    norm_filename = target_path.relative_to(p_dir.resolve()).as_posix()
+
+    # Optimistic concurrency protection: prevent stale browser buffers from silently overwriting external edits!
+    if req.expected_hash and not req.force and target_path.exists():
+        disk_state = runtime_utils.get_file_state(target_path)
+        if disk_state["hash"] and disk_state["hash"] != req.expected_hash:
+            try:
+                disk_code = target_path.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                disk_code = ""
+            pdf_base64, page_count, pdf_hash, pdf_mtime = _read_pdf_info(p_dir / "main.pdf")
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "success": False,
+                    "conflict": True,
+                    "filename": norm_filename,
+                    "disk_code": disk_code,
+                    "disk_hash": disk_state["hash"],
+                    "disk_mtime": disk_state["mtime"],
+                    "pdf_base64": pdf_base64,
+                    "page_count": page_count,
+                    "pdf_hash": pdf_hash,
+                    "pdf_mtime": pdf_mtime,
+                    "error": f"{norm_filename} was modified externally on disk. Choose whether to reload the disk version or overwrite with your edits.",
+                },
+            )
+
+    target_path.parent.mkdir(parents=True, exist_ok=True)
     with open(target_path, "w", encoding="utf-8") as f:
         f.write(req.code)
-    
+
+    new_file_state = runtime_utils.get_file_state(target_path)
     main_tex = p_dir / "main.tex"
-    t0 = time.time()
-    cmd = [TECTONIC_BIN, "-C", str(main_tex), "--outdir", str(p_dir)]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    compile_time = round(time.time() - t0, 2)
-    
+    proc, compile_time = runtime_utils.compile_tex_with_tectonic(
+        TECTONIC_BIN, main_tex, p_dir, prefer_cached=True
+    )
+
     pdf_path = p_dir / "main.pdf"
     if proc.returncode == 0 and pdf_path.exists():
-        pdf_base64 = ""
-        page_count = 1
-        try:
-            with open(pdf_path, "rb") as f:
-                pdf_bytes = f.read()
-                pdf_base64 = base64.b64encode(pdf_bytes).decode("utf-8")
-            doc = pdfium.PdfDocument(pdf_bytes)
-            page_count = len(doc)
-            doc.close()
-        except Exception:
-            pass
+        pdf_base64, page_count, pdf_hash, pdf_mtime = _read_pdf_info(pdf_path)
         return {
             "success": True,
             "compile_time": compile_time,
             "page_count": page_count,
             "pdf_base64": pdf_base64,
-            "stdout": proc.stdout
+            "pdf_hash": pdf_hash,
+            "pdf_mtime": pdf_mtime,
+            "file_hash": new_file_state["hash"],
+            "file_mtime": new_file_state["mtime"],
+            "filename": norm_filename,
+            "stdout": proc.stdout,
         }
     else:
         error_text = (proc.stderr or "") + "\n" + (proc.stdout or "")
-        error_lines = [l for l in error_text.splitlines() if "error:" in l.lower() or "fatal" in l.lower() or "!" in l]
+        error_lines = [l for l in error_text.splitlines() if "error:" in l.lower() or "fatal" in l.lower() or l.lstrip().startswith("!")]
         if not error_lines:
-            error_lines = error_text.splitlines()[-10:]
+            error_lines = error_text.splitlines()[-12:]
         return {
             "success": False,
             "compile_time": compile_time,
+            "file_hash": new_file_state["hash"],
+            "file_mtime": new_file_state["mtime"],
+            "filename": norm_filename,
             "error": "\n".join(error_lines),
-            "stdout": proc.stdout
+            "stdout": proc.stdout,
         }
 
 # Browser-native download endpoints
@@ -612,7 +678,7 @@ def download_pdf_stream(project_id: str):
         raise HTTPException(status_code=404, detail="PDF not compiled yet")
     return FileResponse(
         path=str(pdf_path),
-        filename=f"{project_id}.pdf",
+        filename=f"{p_dir.name}.pdf",
         media_type="application/pdf"
     )
 
@@ -627,39 +693,39 @@ def download_zip_stream(project_id: str):
     return StreamingResponse(
         io.BytesIO(zip_bytes),
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{project_id}_overleaf.zip"'}
+        headers={"Content-Disposition": f'attachment; filename="{p_dir.name}_overleaf.zip"'}
     )
 
 @app.post("/api/projects/{project_id}/export-downloads")
 def export_to_downloads(project_id: str):
     global last_heartbeat_time
     last_heartbeat_time = time.time()
-    
+
     p_dir = _resolve_project_dir(project_id)
     if not p_dir or not p_dir.exists():
         raise HTTPException(status_code=404, detail="Project not found")
 
+    canonical_id = p_dir.name
     pdf_src = p_dir / "main.pdf"
     zip_bytes = generate_overleaf_zip_bytes(p_dir)
 
     saved_locations = []
-    # Save to all detected download folders (D:\DOWNLOADS, etc.)
     for target_dir in DOWNLOADS_DIRS:
         try:
             target_dir.mkdir(parents=True, exist_ok=True)
             if pdf_src.exists():
-                pdf_dest = target_dir / f"{project_id}.pdf"
+                pdf_dest = target_dir / f"{canonical_id}.pdf"
                 shutil.copy2(pdf_src, pdf_dest)
-            
-            zip_dest = target_dir / f"{project_id}_overleaf.zip"
+
+            zip_dest = target_dir / f"{canonical_id}_overleaf.zip"
             with open(zip_dest, "wb") as f:
                 f.write(zip_bytes)
             saved_locations.append(str(target_dir))
         except Exception as e:
             print(f"Failed to copy to {target_dir}: {e}")
 
-    primary_pdf = PRIMARY_DOWNLOADS_DIR / f"{project_id}.pdf"
-    primary_zip = PRIMARY_DOWNLOADS_DIR / f"{project_id}_overleaf.zip"
+    primary_pdf = PRIMARY_DOWNLOADS_DIR / f"{canonical_id}.pdf"
+    primary_zip = PRIMARY_DOWNLOADS_DIR / f"{canonical_id}_overleaf.zip"
 
     return {
         "success": True,
@@ -667,26 +733,41 @@ def export_to_downloads(project_id: str):
         "downloads_dir": str(PRIMARY_DOWNLOADS_DIR),
         "pdf_file": str(primary_pdf),
         "zip_file": str(primary_zip),
-        "pdf_filename": f"{project_id}.pdf",
-        "zip_filename": f"{project_id}_overleaf.zip"
+        "pdf_filename": f"{canonical_id}.pdf",
+        "zip_filename": f"{canonical_id}_overleaf.zip",
     }
 
 @app.post("/api/open-explorer")
 def open_explorer(req: OpenExplorerRequest):
     global last_heartbeat_time
     last_heartbeat_time = time.time()
-    
+
+    if not runtime_utils.is_valid_project_id(req.project_id):
+        raise HTTPException(status_code=400, detail="Invalid project_id")
+
     if req.file_type == "pdf":
         target = PRIMARY_DOWNLOADS_DIR / f"{req.project_id}.pdf"
     else:
         target = PRIMARY_DOWNLOADS_DIR / f"{req.project_id}_overleaf.zip"
-    
-    if target.exists():
-        subprocess.Popen(f'explorer.exe /select,"{target}"')
-        return {"success": True, "opened": str(target)}
-    else:
-        subprocess.Popen(f'explorer.exe "{PRIMARY_DOWNLOADS_DIR}"')
-        return {"success": True, "opened": str(PRIMARY_DOWNLOADS_DIR)}
+
+    try:
+        if os.name == "nt":
+            if target.exists():
+                subprocess.Popen(["explorer.exe", f"/select,{target}"])
+                return {"success": True, "opened": str(target)}
+            subprocess.Popen(["explorer.exe", str(PRIMARY_DOWNLOADS_DIR)])
+            return {"success": True, "opened": str(PRIMARY_DOWNLOADS_DIR)}
+        elif sys.platform == "darwin":
+            if target.exists():
+                subprocess.Popen(["open", "-R", str(target)])
+            else:
+                subprocess.Popen(["open", str(PRIMARY_DOWNLOADS_DIR)])
+            return {"success": True, "opened": str(target if target.exists() else PRIMARY_DOWNLOADS_DIR)}
+        else:
+            subprocess.Popen(["xdg-open", str(PRIMARY_DOWNLOADS_DIR)])
+            return {"success": True, "opened": str(PRIMARY_DOWNLOADS_DIR)}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Could not open file manager: {e}")
 
 def _start_aux_fixed_server(exclude_port: int):
     """Binds a predictable fixed port alongside Antigravity's ephemeral sidecar port
@@ -708,10 +789,8 @@ def _start_aux_fixed_server(exclude_port: int):
     t = threading.Thread(target=_run_aux, daemon=True)
     t.start()
 
-
 def main():
     sidecar_port = os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT")
-    # Do NOT auto-kill the process via inactivity watchdog when managed by Antigravity Sidecar
     if not sidecar_port and not os.environ.get("LATEX_STUDIO_NO_WATCHDOG"):
         start_inactivity_watchdog()
 

@@ -1,13 +1,10 @@
-import json
-import base64
-import io
-import os
-import sys
 import argparse
+import base64
 import datetime
-import re
+import html as html_lib
+import json
+import sys
 from pathlib import Path
-import pypdfium2 as pdfium
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -15,8 +12,15 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import runtime_utils
 
+try:
+    import pypdfium2 as pdfium
+except Exception:
+    pdfium = None
+
+
 def get_downloads_dir() -> Path:
     return runtime_utils.get_downloads_folders()[0]
+
 
 def render_studio_html(project_id: str = None, workspace_dir: Path = None, api_base_url: str = None):
     ws = workspace_dir or Path.cwd()
@@ -25,37 +29,56 @@ def render_studio_html(project_id: str = None, workspace_dir: Path = None, api_b
     # Detect all available projects across workspace and plugin roots cleanly
     projects = runtime_utils.collect_projects_metadata(extra_dir=ws)
 
-    # Determine target project (explicit ID > most recently updated)
+    # Determine target project (explicit ID case-insensitively > most recently updated)
     if not project_id:
-        if projects:
-            project_id = projects[0]["id"]
-        else:
-            project_id = "default_project"
+        project_id = projects[0]["id"] if projects else "default_project"
 
     p_dir = runtime_utils.find_project_dir(project_id, extra_dir=ws)
-    if not p_dir:
-        p_dir = runtime_utils.get_default_creation_root(extra_dir=ws) / project_id
+    if p_dir:
+        project_id = p_dir.name
+    else:
+        p_dir = runtime_utils.get_default_creation_root(extra_dir=ws, create=False) / project_id
 
     if not api_base_url:
         api_base_url = runtime_utils.get_preferred_api_url()
-    runtime_root_label = ", ".join(p.get("workspace", "") for p in projects[:3] if p.get("workspace")) or str(ws)
-    tex_path = p_dir / "main.tex"
-    tex_code = ""
-    if tex_path.exists():
-        with open(tex_path, "r", encoding="utf-8", errors="ignore") as f:
-            tex_code = f.read()
 
-    bib_path = p_dir / "references.bib"
-    bib_code = ""
-    if bib_path.exists():
-        with open(bib_path, "r", encoding="utf-8", errors="ignore") as f:
-            bib_code = f.read()
+    root_labels = []
+    for p in projects:
+        wl = p.get("workspace", "")
+        if wl and wl not in root_labels:
+            root_labels.append(wl)
+    runtime_root_label = html_lib.escape(", ".join(root_labels[:3]) if root_labels else str(ws))
+
+    # Load all editable project text files + SHA-256 hashes for disk-sync / conflict protection
+    file_names = runtime_utils.list_project_text_files(p_dir)
+    file_contents = {}
+    file_hashes = {}
+    for rel in file_names:
+        fp = p_dir / rel
+        if fp.exists() and fp.is_file():
+            try:
+                with open(fp, "r", encoding="utf-8", errors="ignore") as f:
+                    file_contents[rel] = f.read()
+                file_hashes[rel] = runtime_utils.compute_file_sha256(fp)
+            except Exception:
+                file_contents[rel] = ""
+                file_hashes[rel] = ""
+        else:
+            file_contents[rel] = ""
+            file_hashes[rel] = ""
 
     pdf_path = p_dir / "main.pdf"
     pdf_base64 = ""
+    pdf_hash = ""
     if pdf_path.exists():
-        with open(pdf_path, "rb") as f:
-            pdf_base64 = base64.b64encode(f.read()).decode("utf-8")
+        try:
+            with open(pdf_path, "rb") as f:
+                pdf_bytes = f.read()
+            pdf_base64 = base64.b64encode(pdf_bytes).decode("utf-8")
+            pdf_hash = runtime_utils.compute_file_sha256(pdf_path)
+        except Exception:
+            pdf_base64 = ""
+            pdf_hash = ""
 
     # Read PDF.js static assets for 100% self-contained inlining
     static_dir = Path(__file__).resolve().parent / "static"
@@ -77,14 +100,18 @@ def render_studio_html(project_id: str = None, workspace_dir: Path = None, api_b
         with open(pdf_css_path, "r", encoding="utf-8", errors="ignore") as f:
             pdf_css_content = f.read()
 
+    # Safely escape </script> sequences inside JSON payloads embedded in HTML <script> tags
+    def safe_js_json(obj) -> str:
+        return json.dumps(obj).replace("</", "<\\/")
+
     html_template = """<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>LaTeX Studio | Overleaf & XeTeX Interactive Studio</title>
+  <title>LaTeX Studio | Overleaf &amp; XeTeX Interactive Studio</title>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
-  
+
   <!-- PDF.js Inlined Viewer CSS & Core Library for Guaranteed Offline & Webview Support -->
   <style>
 /* PDF.js Viewer CSS Inlined */
@@ -114,44 +141,30 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
 
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap');
-    
-    * {
-      box-sizing: border-box;
-    }
+
+    * { box-sizing: border-box; }
     body {
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
     .code-font {
       font-family: 'Fira Code', Consolas, "Courier New", monospace;
     }
-    .viewer-bg {
-      background-color: #202124;
-    }
+    .viewer-bg { background-color: #202124; }
     .a4-sheet-shadow {
       box-shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.5), 0 4px 12px -2px rgba(0, 0, 0, 0.3);
     }
-    ::-webkit-scrollbar {
-      width: 7px;
-      height: 7px;
+    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar-track { background: #14141d; }
+    ::-webkit-scrollbar-thumb { background: #313244; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #45475a; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    input[type=number]::-webkit-inner-spin-button,
+    input[type=number]::-webkit-outer-spin-button {
+      -webkit-appearance: none;
+      margin: 0;
     }
-    ::-webkit-scrollbar-track {
-      background: #14141d;
-    }
-    ::-webkit-scrollbar-thumb {
-      background: #313244;
-      border-radius: 4px;
-    }
-    ::-webkit-scrollbar-thumb:hover {
-      background: #45475a;
-    }
-    input[type=number]::-webkit-inner-spin-button, 
-    input[type=number]::-webkit-outer-spin-button { 
-      -webkit-appearance: none; 
-      margin: 0; 
-    }
-    input[type=number] {
-      -moz-appearance: textfield;
-    }
+    input[type=number] { -moz-appearance: textfield; }
 
     /* PDF.js Native TextLayer Styling for 100% Selectable Text */
     .textLayer {
@@ -171,7 +184,6 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       user-select: text !important;
       -webkit-user-select: text !important;
     }
-
     .textLayer span,
     .textLayer br {
       color: transparent !important;
@@ -180,12 +192,10 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       cursor: text !important;
       transform-origin: 0% 0%;
     }
-
     .textLayer ::selection {
       background: rgba(59, 130, 246, 0.45) !important;
       color: transparent !important;
     }
-
     .textLayer ::-moz-selection {
       background: rgba(59, 130, 246, 0.45) !important;
       color: transparent !important;
@@ -194,108 +204,96 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
 </head>
 <body class="bg-[#11111b] text-[#cdd6f4] h-screen flex flex-col overflow-hidden m-0 p-0 select-none">
 
-  <!-- Top Toast Notification for Downloads -->
-  <div id="toastNotification" class="fixed top-14 right-6 z-50 transform transition-all duration-300 translate-y-[-140px] opacity-0 pointer-events-none">
-    <div class="bg-[#181825] border border-emerald-500/80 shadow-2xl rounded-xl p-3.5 flex items-center space-x-3.5 text-xs text-white">
-      <div class="w-8 h-8 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0 text-base font-bold">
+  <!-- Top Toast Notification -->
+  <div id="toastNotification" class="fixed top-14 right-4 z-50 transform transition-all duration-300 translate-y-[-140px] opacity-0 pointer-events-none">
+    <div class="bg-[#181825] border border-emerald-500/80 shadow-2xl rounded-xl p-3 flex items-center space-x-3 text-xs text-white max-w-[92vw]">
+      <div id="toastIcon" class="w-7 h-7 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0 text-sm font-bold">
         &#10003;
       </div>
-      <div class="space-y-0.5">
+      <div class="space-y-0.5 min-w-0">
         <div id="toastTitle" class="font-semibold text-emerald-400 text-xs">Saved to Downloads Folder!</div>
-        <div id="toastMsg" class="text-gray-300 font-mono text-[11px] truncate max-w-[280px]">Downloads Folder</div>
+        <div id="toastMsg" class="text-gray-300 font-mono text-[11px] truncate max-w-[260px]">Downloads Folder</div>
       </div>
-      <button onclick="openInExplorer()" class="ml-2 bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg text-xs font-medium transition pointer-events-auto shadow-sm flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95">
+      <button id="toastExplorerBtn" onclick="openInExplorer()" class="ml-1 bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition pointer-events-auto shadow-sm flex items-center gap-1 shrink-0 cursor-pointer active:scale-95">
         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 19a2 2 0 01-2-2V7a2 2 0 012-2h4l2 2h4a2 2 0 012 2v1M5 19h14a2 2 0 002-2v-5a2 2 0 00-2-2H9a2 2 0 00-2 2v5a2 2 0 01-2 2z"/></svg>
-        <span>Open in Folder</span>
+        <span>Open</span>
       </button>
     </div>
   </div>
 
   <!-- VIEW 1: Overleaf-style Projects Dashboard View -->
   <div id="projectsDashboardView" class="hidden flex-1 flex-col h-full bg-[#11111b] overflow-hidden">
-    <!-- Top Bar for Dashboard -->
-    <header class="h-13 border-b border-[#28283d] bg-[#181825] px-6 flex items-center justify-between shrink-0 shadow-sm z-10">
-      <div class="flex items-center space-x-3">
-        <div class="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white font-bold text-sm shadow-md">
-          L
-        </div>
-        <div>
-          <div class="flex items-center space-x-2">
-            <span class="text-sm font-bold text-white tracking-tight">LaTeX Studio</span>
-            <span class="px-1.5 py-0.2 rounded text-[10px] font-mono font-medium bg-blue-500/10 text-blue-400 border border-blue-500/20">Overleaf Companion</span>
-          </div>
-          <div class="text-[11px] text-gray-400">High-Precision Tectonic XeTeX Engine</div>
-        </div>
-      </div>
-
-      <!-- Search Bar -->
-      <div class="flex-1 max-w-md mx-6">
-        <div class="relative">
-          <svg class="w-4 h-4 text-gray-500 absolute left-3 top-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-          <input type="text" id="projectSearchInput" oninput="onSearchProjects(this.value)" placeholder="Search projects by name or slug..." class="w-full bg-[#11111b] border border-[#313244] text-xs text-white rounded-lg pl-9 pr-4 py-2 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none placeholder-gray-500 transition font-sans" />
-        </div>
-      </div>
-
-      <!-- Actions -->
+    <header class="min-h-12 border-b border-[#28283d] bg-[#181825] px-4 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 shadow-sm z-10">
       <div class="flex items-center space-x-2.5">
-        <button onclick="refreshProjectsDashboard()" title="Refresh projects" class="p-2 rounded-lg bg-[#24273a] hover:bg-[#313244] text-gray-300 hover:text-white border border-[#363a4f] transition cursor-pointer active:scale-95">
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+        <div class="w-7 h-7 rounded-lg bg-blue-600 flex items-center justify-center text-white font-bold text-xs shadow-md shrink-0">L</div>
+        <div class="leading-tight">
+          <div class="flex items-center space-x-1.5">
+            <span class="text-sm font-bold text-white tracking-tight">LaTeX Studio</span>
+            <span class="hidden sm:inline px-1.5 py-0.2 rounded text-[10px] font-mono font-medium bg-blue-500/10 text-blue-400 border border-blue-500/20">Overleaf Companion</span>
+          </div>
+          <div class="text-[10px] text-gray-400 hidden sm:block">Tectonic XeTeX &bull; Disk-Sync Protected</div>
+        </div>
+      </div>
+
+      <div class="flex-1 min-w-[160px] max-w-md">
+        <div class="relative">
+          <svg class="w-3.5 h-3.5 text-gray-500 absolute left-3 top-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+          <input type="text" id="projectSearchInput" oninput="onSearchProjects(this.value)" placeholder="Search projects..." class="w-full bg-[#11111b] border border-[#313244] text-xs text-white rounded-lg pl-8 pr-3 py-1.5 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none placeholder-gray-500 transition font-sans" />
+        </div>
+      </div>
+
+      <div class="flex items-center space-x-2">
+        <button onclick="refreshProjectsDashboard()" title="Refresh projects" class="p-1.5 rounded-lg bg-[#24273a] hover:bg-[#313244] text-gray-300 hover:text-white border border-[#363a4f] transition cursor-pointer active:scale-95">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
         </button>
 
-        <button onclick="openNewProjectModal()" class="flex items-center space-x-1.5 text-xs bg-blue-600 hover:bg-blue-500 text-white px-3.5 py-2 rounded-lg transition font-semibold shadow-sm cursor-pointer active:scale-95">
+        <button onclick="openNewProjectModal()" class="flex items-center space-x-1 text-xs bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg transition font-semibold shadow-sm cursor-pointer active:scale-95 whitespace-nowrap">
           <span class="text-sm font-bold leading-none">+</span>
           <span>New Project</span>
         </button>
 
-        <button id="dashReturnToEditorBtn" onclick="returnToEditor()" class="hidden flex items-center space-x-1.5 text-xs bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white px-3 py-2 rounded-lg border border-emerald-500/30 transition font-medium cursor-pointer">
-          <span>Go to Editor</span>
+        <button id="dashReturnToEditorBtn" onclick="returnToEditor()" class="hidden flex items-center space-x-1 text-xs bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white px-2.5 py-1.5 rounded-lg border border-emerald-500/30 transition font-medium cursor-pointer whitespace-nowrap">
+          <span>Editor</span>
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/></svg>
         </button>
       </div>
     </header>
 
-    <!-- Main Dashboard Body -->
-    <div class="flex-1 overflow-y-auto px-6 py-7">
-      <div class="max-w-6xl mx-auto space-y-6">
-        
-        <!-- Header Info & Filter Bar -->
-        <div class="flex items-center justify-between">
+    <div class="flex-1 overflow-y-auto px-4 py-6">
+      <div class="max-w-6xl mx-auto space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h1 class="text-xl font-bold text-white flex items-center gap-2.5">
+            <h1 class="text-lg font-bold text-white flex items-center gap-2">
               <span>All Projects</span>
-              <span id="dashProjectCountBadge" class="text-xs font-mono font-medium px-2.5 py-0.5 rounded-full bg-[#24273a] text-gray-300 border border-[#363a4f]">0</span>
+              <span id="dashProjectCountBadge" class="text-xs font-mono font-medium px-2 py-0.5 rounded-full bg-[#24273a] text-gray-300 border border-[#363a4f]">0</span>
             </h1>
-            <p class="text-xs text-gray-400 mt-1">
+            <p class="text-[11px] text-gray-400 mt-0.5">
               Discovered workspaces: <code id="dashProjectsRootLabel" class="text-blue-400 font-mono">Dynamic Workspaces</code>
             </p>
           </div>
-          
+
           <div class="flex items-center space-x-2 text-xs text-gray-400">
             <span id="dashBackendDot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
             <span id="dashBackendLabel">Backend Connected</span>
           </div>
         </div>
 
-        <!-- Projects Table -->
-        <div class="bg-[#181825] border border-[#28283d] rounded-xl overflow-hidden shadow-xl">
-          <table class="w-full text-left text-xs border-collapse">
+        <div class="bg-[#181825] border border-[#28283d] rounded-xl overflow-x-auto shadow-xl">
+          <table class="w-full text-left text-xs border-collapse min-w-[560px]">
             <thead>
-              <tr class="border-b border-[#28283d] bg-[#14141f] text-gray-400 font-medium uppercase tracking-wider text-[11px]">
-                <th class="py-3 px-5">Project Title</th>
-                <th class="py-3 px-4">Document Class</th>
-                <th class="py-3 px-4">Status / Pages</th>
-                <th class="py-3 px-4">Last Modified</th>
-                <th class="py-3 px-5 text-right">Actions</th>
+              <tr class="border-b border-[#28283d] bg-[#14141f] text-gray-400 font-medium uppercase tracking-wider text-[10px]">
+                <th class="py-3 px-4">Project Title</th>
+                <th class="py-3 px-3">Class</th>
+                <th class="py-3 px-3">Status / Pages</th>
+                <th class="py-3 px-3">Last Modified</th>
+                <th class="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody id="projectsTableBody" class="divide-y divide-[#222233]">
-              <!-- Dynamically populated rows -->
-            </tbody>
+            <tbody id="projectsTableBody" class="divide-y divide-[#222233]"></tbody>
           </table>
-          
-          <!-- Empty State -->
+
           <div id="projectsEmptyState" class="hidden py-14 flex flex-col items-center justify-center text-center text-gray-400 space-y-3">
-            <div class="w-12 h-12 rounded-full bg-[#24273a] flex items-center justify-center text-gray-500 text-xl font-bold">
+            <div class="w-12 h-12 rounded-full bg-[#24273a] flex items-center justify-center text-gray-500">
               <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
             </div>
             <div>
@@ -307,134 +305,124 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
             </button>
           </div>
         </div>
-
       </div>
     </div>
   </div>
 
   <!-- VIEW 2: Overleaf-style Split Studio Editor View -->
   <div id="studioView" class="flex-1 flex flex-col h-full overflow-hidden relative">
-    <!-- Sleek Top Navigation Bar -->
-    <header class="h-12 border-b border-[#28283d] bg-[#181825] px-3.5 flex items-center justify-between shrink-0 shadow-sm z-10">
-      <div class="flex items-center space-x-2.5">
-        
-        <!-- Overleaf-style "< Projects" Button to switch to Dashboard -->
-        <button onclick="showProjectsDashboard()" class="flex items-center space-x-1.5 text-xs bg-[#24273a] hover:bg-[#313244] text-white px-2.5 py-1.5 rounded-lg border border-[#3b3f58] transition font-semibold cursor-pointer active:scale-95" title="View all projects in dashboard">
-          <svg class="w-3.5 h-3.5 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
+    <!-- Responsive Top Navigation Bar (Clean in narrow side panel AND full browser) -->
+    <header class="min-h-11 border-b border-[#28283d] bg-[#181825] px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5 shrink-0 shadow-sm z-20">
+      <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+        <button onclick="showProjectsDashboard()" class="flex items-center space-x-1 text-[11px] bg-[#24273a] hover:bg-[#313244] text-white px-2 py-1 rounded-lg border border-[#3b3f58] transition font-semibold cursor-pointer active:scale-95 whitespace-nowrap shrink-0" title="View all projects in dashboard">
+          <svg class="w-3 h-3 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
           <span>Projects</span>
         </button>
 
-        <span class="text-xs text-gray-600">/</span>
-
         <!-- Current Project Name with Quick Switcher & Inline Rename trigger -->
-        <div class="relative flex items-center space-x-1 bg-[#11111b] px-2.5 py-1 rounded-lg border border-[#313244]">
-          <button onclick="toggleProjectSwitcher(event)" class="flex items-center space-x-1.5 text-left hover:text-blue-300 transition cursor-pointer" title="Click to switch project quickly">
-            <svg class="w-3.5 h-3.5 text-blue-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
-            <span id="studioProjectTitle" class="text-xs font-semibold text-white max-w-[200px] truncate"></span>
+        <div class="relative flex items-center gap-1 bg-[#11111b] px-2 py-1 rounded-lg border border-[#313244] min-w-0">
+          <button onclick="toggleProjectSwitcher(event)" class="flex items-center gap-1 text-left hover:text-blue-300 transition cursor-pointer min-w-0" title="Click to switch project quickly">
+            <svg class="w-3 h-3 text-blue-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+            <span id="studioProjectTitle" class="text-[11px] font-semibold text-white max-w-[140px] md:max-w-[200px] truncate"></span>
             <svg class="w-3 h-3 text-gray-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
           </button>
-          <button onclick="triggerRenameFromHeader()" class="p-0.5 text-gray-400 hover:text-blue-400 rounded transition cursor-pointer" title="Rename this project">
+          <button onclick="triggerRenameFromHeader()" class="p-0.5 text-gray-400 hover:text-blue-400 rounded transition cursor-pointer shrink-0" title="Rename this project">
             <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
           </button>
 
-          <!-- Custom Dark Project Switcher Popover (no native select white-on-white bug) -->
-          <div id="projectSwitcherMenu" class="hidden absolute left-0 top-9 w-80 bg-[#181825] border border-[#363a4f] rounded-xl shadow-2xl z-50 py-1.5 overflow-hidden">
+          <div id="projectSwitcherMenu" class="hidden absolute left-0 top-8 w-72 bg-[#181825] border border-[#363a4f] rounded-xl shadow-2xl z-50 py-1.5 overflow-hidden">
             <div class="px-3 py-1.5 text-[10px] font-mono uppercase tracking-wider text-gray-400 border-b border-[#28283d] flex items-center justify-between">
-              <span>Switch Active Project</span>
+              <span>Switch Project</span>
               <button onclick="showProjectsDashboard()" class="text-blue-400 hover:underline cursor-pointer normal-case">Manage All</button>
             </div>
             <div id="projectSwitcherList" class="max-h-64 overflow-y-auto divide-y divide-[#222233]/60"></div>
           </div>
         </div>
 
-        <!-- New Project Button -->
-        <button onclick="openNewProjectModal()" class="flex items-center space-x-1 text-xs bg-[#24273a] hover:bg-[#313244] text-gray-200 px-2.5 py-1 rounded-lg transition font-medium border border-[#363a4f] shadow-xs cursor-pointer active:scale-95" title="Create another project">
+        <button onclick="openNewProjectModal()" class="flex items-center space-x-1 text-[11px] bg-[#24273a] hover:bg-[#313244] text-gray-200 px-2 py-1 rounded-lg transition font-medium border border-[#363a4f] cursor-pointer active:scale-95 whitespace-nowrap shrink-0" title="Create another project">
           <span class="text-blue-400 font-bold">+</span>
           <span>New</span>
         </button>
 
-        <span class="text-xs text-gray-600">/</span>
-        <span id="currentFileNameBadge" class="text-xs font-mono text-gray-300 bg-black/20 px-2 py-0.5 rounded border border-[#28283d]">main.tex</span>
+        <span id="currentFileNameBadge" class="hidden lg:inline text-[11px] font-mono text-gray-300 bg-black/20 px-2 py-0.5 rounded border border-[#28283d] truncate max-w-[160px]">main.tex</span>
       </div>
 
-      <!-- Actions & Toolbar -->
-      <div class="flex items-center space-x-2">
-        
-        <!-- Status Badge -->
-        <div id="statusBadge" class="flex items-center space-x-1.5 text-xs text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
-          <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-          <span id="statusText" class="font-medium text-[11px]">Ready</span>
+      <div class="flex items-center gap-1.5 flex-wrap">
+        <div id="statusBadge" class="flex items-center space-x-1 text-[11px] text-emerald-400 bg-emerald-500/10 px-2 py-1 rounded-full border border-emerald-500/20 whitespace-nowrap shrink-0">
+          <span id="statusDot" class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+          <span id="statusText" class="font-medium text-[10px]">Ready</span>
         </div>
 
-        <!-- Realtime Live Auto-Compile Toggle -->
-        <button id="autoCompileToggleBtn" onclick="toggleAutoCompile()" class="flex items-center space-x-1.5 text-xs bg-[#24273a] hover:bg-[#313244] text-emerald-400 px-2.5 py-1.5 rounded-lg border border-emerald-500/30 transition font-medium cursor-pointer active:scale-95" title="Toggle automatic compilation on edit">
+        <button id="autoCompileToggleBtn" onclick="toggleAutoCompile()" class="flex items-center space-x-1 text-[11px] bg-[#24273a] hover:bg-[#313244] text-emerald-400 px-2 py-1 rounded-lg border border-emerald-500/30 transition font-medium cursor-pointer active:scale-95 whitespace-nowrap shrink-0" title="Toggle automatic compilation on edit">
           <span id="autoCompileDot" class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-          <span id="autoCompileLabel" class="font-medium text-[11px]">Live: ON</span>
+          <span id="autoCompileLabel" class="font-medium text-[10px]">Live: ON</span>
         </button>
 
-        <!-- Recompile Button (Overleaf Green) -->
-        <button onclick="triggerCompile(false)" id="recompileBtn" class="flex items-center space-x-1.5 text-xs bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 py-1.5 rounded-lg transition font-semibold shadow-sm cursor-pointer active:scale-95">
-          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+        <button onclick="triggerCompile(false)" id="recompileBtn" class="flex items-center space-x-1 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 rounded-lg transition font-semibold shadow-sm cursor-pointer active:scale-95 whitespace-nowrap shrink-0" title="Recompile (Ctrl+Enter)">
+          <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
           <span>Recompile</span>
-          <kbd class="text-[9px] bg-emerald-800/80 px-1.5 py-0.2 rounded font-mono font-normal">Ctrl+Enter</kbd>
+          <kbd class="hidden xl:inline text-[9px] bg-emerald-800/80 px-1 py-0.2 rounded font-mono font-normal">Ctrl+Enter</kbd>
         </button>
 
-        <!-- Download PDF Button -->
-        <button onclick="exportDownloads('pdf')" class="flex items-center space-x-1.5 text-xs bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg transition font-medium shadow-sm cursor-pointer active:scale-95" title="Download compiled PDF to system Downloads folder">
-          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-          <span>Download PDF</span>
+        <button onclick="exportDownloads('pdf')" class="flex items-center space-x-1 text-[11px] bg-blue-600 hover:bg-blue-500 text-white px-2.5 py-1 rounded-lg transition font-medium shadow-sm cursor-pointer active:scale-95 whitespace-nowrap shrink-0" title="Download compiled PDF to system Downloads folder">
+          <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          <span>PDF</span>
         </button>
 
-        <!-- Download Overleaf ZIP Button -->
-        <button onclick="exportDownloads('zip')" class="flex items-center space-x-1.5 text-xs bg-purple-600 hover:bg-purple-500 text-white px-3 py-1.5 rounded-lg transition font-medium shadow-sm cursor-pointer active:scale-95" title="Download Overleaf-ready project ZIP to system Downloads folder">
-          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"/></svg>
-          <span>Overleaf ZIP</span>
+        <button onclick="exportDownloads('zip')" class="flex items-center space-x-1 text-[11px] bg-purple-600 hover:bg-purple-500 text-white px-2.5 py-1 rounded-lg transition font-medium shadow-sm cursor-pointer active:scale-95 whitespace-nowrap shrink-0" title="Download Overleaf-ready project ZIP to system Downloads folder">
+          <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"/></svg>
+          <span>ZIP</span>
         </button>
 
-        <!-- Copy Code -->
-        <button onclick="copyCode()" id="copyBtn" class="flex items-center space-x-1 text-xs border border-[#313244] text-gray-300 px-2.5 py-1.5 rounded-lg hover:bg-[#24273a] transition font-medium cursor-pointer">
+        <button onclick="copyCode()" id="copyBtn" class="flex items-center space-x-1 text-[11px] border border-[#313244] text-gray-300 px-2 py-1 rounded-lg hover:bg-[#24273a] transition font-medium cursor-pointer whitespace-nowrap shrink-0" title="Copy current file contents">
           <span id="copyBtnText">Copy</span>
         </button>
       </div>
     </header>
 
     <!-- Split Studio Layout -->
-    <div class="flex-1 flex overflow-hidden">
-      
+    <div class="flex-1 flex overflow-hidden min-h-0">
+
       <!-- Left Pane: LaTeX Code Editor (46%) -->
-      <div class="w-[46%] flex flex-col border-r border-[#28283d] bg-[#181825] text-[#cdd6f4]">
-        <!-- Tab Bar -->
-        <div class="h-9 bg-[#11111b] border-b border-[#28283d] px-3 flex items-center justify-between text-xs">
-          <div class="flex items-center space-x-1.5">
-            <button id="tabMainTex" onclick="switchTab('main.tex')" class="px-3 py-1.5 bg-[#181825] text-blue-400 font-mono text-[11px] font-semibold rounded-t-md border-t-2 border-blue-500 flex items-center gap-1.5 transition cursor-pointer">
-              <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-              <span>main.tex</span>
-            </button>
-            <button id="tabBib" onclick="switchTab('references.bib')" class="px-3 py-1.5 text-gray-400 hover:text-gray-200 font-mono text-[11px] rounded-t-md flex items-center gap-1.5 transition cursor-pointer">
-              <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
-              <span>references.bib</span>
-            </button>
-          </div>
-          <div class="flex items-center space-x-2 text-[11px] text-gray-400 font-mono">
+      <div class="w-[46%] min-w-0 flex flex-col border-r border-[#28283d] bg-[#181825] text-[#cdd6f4]">
+        <!-- Dynamic Multi-File Tab Bar -->
+        <div class="h-9 bg-[#11111b] border-b border-[#28283d] px-2 flex items-center justify-between text-xs gap-2 shrink-0">
+          <div id="editorTabsContainer" class="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1 h-full pt-1"></div>
+          <div class="hidden md:flex items-center space-x-1.5 text-[10px] text-gray-400 font-mono whitespace-nowrap shrink-0 pr-1">
             <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-            <span>Tectonic XeTeX</span>
+            <span>XeTeX</span>
+          </div>
+        </div>
+
+        <!-- External Disk Change / Conflict Banner -->
+        <div id="conflictBanner" class="hidden bg-amber-950/90 border-b border-amber-500/50 px-3 py-2 text-[11px] text-amber-100 shrink-0">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <svg class="w-3.5 h-3.5 text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
+              <span id="conflictBannerText" class="leading-snug">This file changed externally on disk. Auto-save is paused to protect your edits.</span>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button onclick="resolveConflictReload()" class="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[10px] cursor-pointer whitespace-nowrap">Load Disk Version</button>
+              <button onclick="resolveConflictOverwrite()" class="px-2 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-semibold text-[10px] cursor-pointer whitespace-nowrap">Overwrite Disk</button>
+              <button onclick="dismissConflictBanner()" class="px-1.5 py-1 text-gray-300 hover:text-white cursor-pointer font-bold">&times;</button>
+            </div>
           </div>
         </div>
 
         <!-- Code Textarea & Line Numbers -->
-        <div class="flex-1 flex overflow-hidden relative font-mono text-xs leading-relaxed">
-          <div id="lineNumbers" class="w-11 bg-[#11111b] text-gray-600 text-right pr-2 pt-3 select-none code-font border-r border-[#28283d] overflow-hidden">
+        <div class="flex-1 flex overflow-hidden relative font-mono text-xs leading-relaxed min-h-0">
+          <div id="lineNumbers" class="w-10 bg-[#11111b] text-gray-600 text-right pr-2 pt-3 select-none code-font border-r border-[#28283d] overflow-hidden shrink-0">
             1
           </div>
-          <textarea id="latexCode" spellcheck="false" onscroll="syncScroll()" class="flex-1 bg-transparent text-[#cdd6f4] p-3 resize-none outline-none code-font overflow-y-auto whitespace-pre selection:bg-blue-600/30 font-medium"></textarea>
+          <textarea id="latexCode" spellcheck="false" onscroll="syncScroll()" class="flex-1 min-w-0 bg-transparent text-[#cdd6f4] p-3 resize-none outline-none code-font overflow-y-auto whitespace-pre selection:bg-blue-600/30 font-medium"></textarea>
         </div>
 
         <!-- Collapsible In-App LaTeX Error Drawer -->
-        <div id="errorDrawer" class="hidden bg-red-950/80 border-t border-red-500/40 px-3.5 py-2 text-xs font-mono text-red-200 shrink-0">
+        <div id="errorDrawer" class="hidden bg-red-950/80 border-t border-red-500/40 px-3 py-2 text-xs font-mono text-red-200 shrink-0">
           <div class="flex items-center justify-between font-semibold text-red-400 mb-1">
             <span class="flex items-center gap-1.5">
               <svg class="w-3.5 h-3.5 text-red-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-              <span>LaTeX Compilation Notice</span>
+              <span>LaTeX Notice</span>
             </span>
             <button onclick="dismissErrorDrawer()" class="text-gray-400 hover:text-white cursor-pointer font-bold px-1">&times;</button>
           </div>
@@ -442,84 +430,72 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         </div>
 
         <!-- Editor Footer -->
-        <div class="h-7 bg-[#11111b] border-t border-[#28283d] px-3.5 flex items-center justify-between text-[11px] text-gray-400 font-mono shrink-0">
-          <span id="lineCount">Lines: 0</span>
-          <span class="text-emerald-400 flex items-center gap-1 font-sans">
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
-            Live Reactive Sync
+        <div class="h-7 bg-[#11111b] border-t border-[#28283d] px-3 flex items-center justify-between text-[10px] text-gray-400 font-mono shrink-0 gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span id="lineCount" class="whitespace-nowrap">Lines: 0</span>
+            <span id="dirtyIndicator" class="hidden text-amber-400 whitespace-nowrap">&bull; Unsaved</span>
+          </div>
+          <span id="syncFooterStatus" class="text-emerald-400 flex items-center gap-1 font-sans whitespace-nowrap truncate">
+            <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+            <span>Disk-Sync Active</span>
           </span>
         </div>
       </div>
 
       <!-- Right Pane: Real Vector PDF.js Canvas Viewer with Native Text Selection (54%) -->
-      <div class="w-[54%] flex flex-col viewer-bg overflow-hidden relative">
-        
-        <!-- PDF Canvas Toolbar with Precise 1% Zoom Engine -->
-        <div class="h-9 bg-[#1a1b1e] border-b border-[#2c2d31] px-4 flex items-center justify-between text-xs text-gray-200 shrink-0">
-          <div class="flex items-center space-x-3">
-            <span class="font-semibold text-gray-200 tracking-wide">PDF PREVIEW</span>
-            <span id="pageCountBadge" class="bg-[#28292d] px-2 py-0.5 rounded text-[11px] text-gray-300 font-mono border border-gray-700">
+      <div class="w-[54%] min-w-0 flex flex-col viewer-bg overflow-hidden relative">
+
+        <!-- Responsive PDF Toolbar -->
+        <div class="min-h-9 bg-[#1a1b1e] border-b border-[#2c2d31] px-2.5 py-1 flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-gray-200 shrink-0">
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <span class="hidden sm:inline font-semibold text-gray-200 tracking-wide whitespace-nowrap">PDF</span>
+            <span id="pageCountBadge" class="bg-[#28292d] px-2 py-0.5 rounded text-[10px] text-gray-300 font-mono border border-gray-700 whitespace-nowrap">
               Page 1 of 1
             </span>
-            <span class="text-[10px] bg-blue-500/10 text-blue-400 px-2 py-0.5 rounded border border-blue-500/20 font-medium">
-              Selectable Text Layer
+            <span class="hidden lg:inline text-[10px] bg-blue-500/10 text-blue-400 px-1.5 py-0.5 rounded border border-blue-500/20 font-medium whitespace-nowrap">
+              Selectable Text
             </span>
           </div>
 
-          <div class="flex items-center space-x-3 text-[11px]">
-            <span id="compileTime" class="text-emerald-400 font-mono font-medium">&#10003; Ready</span>
-            <span class="text-gray-600">|</span>
-            
-            <!-- Dedicated 1% Precision Zoom Controls -->
-            <div class="flex items-center bg-[#28292d] border border-gray-700 rounded-lg p-0.5 shadow-xs">
-              <!-- -1% Button -->
-              <button onclick="stepZoom(-1)" class="w-6 h-6 flex items-center justify-center hover:bg-gray-700 text-gray-200 hover:text-white rounded font-bold text-xs transition active:scale-90 cursor-pointer" title="Zoom out (-1%)">
+          <div class="flex items-center gap-1.5 text-[10px] flex-wrap">
+            <span id="compileTime" class="text-emerald-400 font-mono font-medium whitespace-nowrap">&#10003; Ready</span>
+
+            <div class="flex items-center bg-[#28292d] border border-gray-700 rounded-lg p-0.5">
+              <button onclick="stepZoom(-5)" class="w-5 h-5 flex items-center justify-center hover:bg-gray-700 text-gray-200 hover:text-white rounded font-bold text-xs transition active:scale-90 cursor-pointer" title="Zoom out (-5%)">
                 &minus;
               </button>
-              
-              <!-- Zoom Editable Percentage Input (1% Precision) -->
-              <div class="flex items-center px-1">
-                <input type="number" id="zoomInput" value="100" min="20" max="300" step="1" onchange="onZoomInputChange(this.value)" oninput="onZoomInputChange(this.value)" class="w-10 bg-transparent text-center font-mono text-xs text-white outline-none font-semibold" />
-                <span class="text-gray-400 text-[10px]">%</span>
+              <div class="flex items-center px-0.5">
+                <input type="number" id="zoomInput" value="100" min="20" max="300" step="1" onchange="onZoomInputCommit(this.value)" oninput="onZoomInputDebounced(this.value)" class="w-9 bg-transparent text-center font-mono text-[10px] text-white outline-none font-semibold" />
+                <span class="text-gray-400 text-[9px]">%</span>
               </div>
-
-              <!-- +1% Button -->
-              <button onclick="stepZoom(1)" class="w-6 h-6 flex items-center justify-center hover:bg-gray-700 text-gray-200 hover:text-white rounded font-bold text-xs transition active:scale-90 cursor-pointer" title="Zoom in (+1%)">
+              <button onclick="stepZoom(5)" class="w-5 h-5 flex items-center justify-center hover:bg-gray-700 text-gray-200 hover:text-white rounded font-bold text-xs transition active:scale-90 cursor-pointer" title="Zoom in (+5%)">
                 &#43;
               </button>
             </div>
 
-            <!-- Fit Presets -->
-            <button onclick="fitWidth()" class="hover:bg-gray-700 text-gray-300 hover:text-white px-2 py-1 rounded transition text-[11px] cursor-pointer">
-              Fit Width
+            <button onclick="fitWidth()" class="hover:bg-gray-700 text-gray-300 hover:text-white px-1.5 py-0.5 rounded transition text-[10px] cursor-pointer whitespace-nowrap" title="Fit page width">
+              Fit
             </button>
-            <button onclick="setExactZoom(100)" class="hover:bg-gray-700 text-gray-300 hover:text-white px-2 py-1 rounded transition text-[11px] cursor-pointer">
+            <button onclick="setExactZoom(100)" class="hidden sm:inline hover:bg-gray-700 text-gray-300 hover:text-white px-1.5 py-0.5 rounded transition text-[10px] cursor-pointer whitespace-nowrap">
               100%
             </button>
           </div>
         </div>
 
-        <!-- Realtime Compile Progress Bar (Animated) -->
         <div id="compileProgressBar" class="h-0.5 w-full bg-transparent overflow-hidden shrink-0">
           <div id="compileProgressLine" class="h-full bg-blue-500 w-full hidden animate-pulse"></div>
         </div>
 
-        <!-- Rendered Page Viewport (PDF.js Canvas & Selectable Text Layers) -->
-        <div id="pagesViewport" class="flex-1 overflow-y-auto p-6 space-y-6 flex flex-col items-center select-text">
-          <!-- Rendered page canvases and text layers injected here -->
-        </div>
+        <div id="pagesViewport" class="flex-1 overflow-y-auto p-4 md:p-6 space-y-6 flex flex-col items-center select-text min-h-0"></div>
 
-        <!-- Floating Live Status Pill -->
-        <div id="liveCompilingPill" class="absolute bottom-6 right-8 z-40 bg-[#181825]/95 border border-blue-500/50 text-blue-300 px-3.5 py-1.5 rounded-full shadow-2xl text-xs font-mono hidden items-center space-x-2 backdrop-blur-md pointer-events-none">
+        <div id="liveCompilingPill" class="absolute bottom-5 right-6 z-40 bg-[#181825]/95 border border-blue-500/50 text-blue-300 px-3 py-1.5 rounded-full shadow-2xl text-[11px] font-mono hidden items-center space-x-2 backdrop-blur-md pointer-events-none">
           <svg class="animate-spin h-3.5 w-3.5 text-blue-400" fill="none" viewBox="0 0 24 24">
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
           </svg>
           <span id="liveCompilingMsg">Rendering live preview...</span>
         </div>
-
       </div>
-
     </div>
   </div>
 
@@ -533,26 +509,20 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         </h3>
         <button onclick="closeRenameModal()" class="text-gray-400 hover:text-white text-lg font-bold p-1 cursor-pointer">&times;</button>
       </div>
-
       <input type="hidden" id="renameTargetProjectId" value="" />
       <div>
         <label class="block text-xs font-semibold text-gray-300 mb-1.5">Project Title</label>
         <input type="text" id="renameProjectInput" class="w-full bg-[#11111b] border border-[#363a4f] rounded-lg px-3.5 py-2 text-xs text-white focus:border-blue-500 outline-none font-medium" />
-        <p class="text-[11px] text-gray-500 mt-1.5">This updates the project title across the studio, dashboard, and downloads.</p>
+        <p class="text-[11px] text-gray-500 mt-1.5">Updates the project title across the studio, dashboard, and exports.</p>
       </div>
-
       <div class="flex items-center justify-end space-x-2.5 pt-2">
-        <button onclick="closeRenameModal()" class="px-4 py-2 text-xs font-medium text-gray-300 hover:text-white hover:bg-[#24273a] rounded-lg transition cursor-pointer">
-          Cancel
-        </button>
-        <button onclick="submitRenameProject()" id="submitRenameBtn" class="px-4 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition shadow-sm cursor-pointer active:scale-95">
-          Save Changes
-        </button>
+        <button onclick="closeRenameModal()" class="px-4 py-2 text-xs font-medium text-gray-300 hover:text-white hover:bg-[#24273a] rounded-lg transition cursor-pointer">Cancel</button>
+        <button onclick="submitRenameProject()" id="submitRenameBtn" class="px-4 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition shadow-sm cursor-pointer active:scale-95">Save Changes</button>
       </div>
     </div>
   </div>
 
-  <!-- MODAL 2: Delete Project Confirmation Modal -->
+  <!-- MODAL 2: Delete Project Modal -->
   <div id="deleteModal" class="fixed inset-0 bg-black/80 backdrop-blur-xs z-50 hidden items-center justify-center p-4">
     <div class="bg-[#181825] border border-red-500/30 rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-5">
       <div class="flex items-center justify-between">
@@ -562,24 +532,16 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         </h3>
         <button onclick="closeDeleteModal()" class="text-gray-400 hover:text-white text-lg font-bold p-1 cursor-pointer">&times;</button>
       </div>
-
       <input type="hidden" id="deleteTargetProjectId" value="" />
       <div>
-        <p class="text-xs text-gray-300">
-          Are you sure you want to permanently delete <strong id="deleteProjectNameDisplay" class="text-white"></strong>?
-        </p>
+        <p class="text-xs text-gray-300">Are you sure you want to permanently delete <strong id="deleteProjectNameDisplay" class="text-white"></strong>?</p>
         <p class="text-xs text-red-400/90 mt-2 bg-red-500/10 border border-red-500/20 p-2.5 rounded-lg leading-relaxed">
           Warning: All files (.tex, references.bib, compiled PDF, figures) in this project directory will be permanently removed.
         </p>
       </div>
-
       <div class="flex items-center justify-end space-x-2.5 pt-2">
-        <button onclick="closeDeleteModal()" class="px-4 py-2 text-xs font-medium text-gray-300 hover:text-white hover:bg-[#24273a] rounded-lg transition cursor-pointer">
-          Cancel
-        </button>
-        <button onclick="submitDeleteProject()" id="submitDeleteBtn" class="px-4 py-2 text-xs font-semibold bg-red-600 hover:bg-red-500 text-white rounded-lg transition shadow-sm cursor-pointer active:scale-95">
-          Delete Permanently
-        </button>
+        <button onclick="closeDeleteModal()" class="px-4 py-2 text-xs font-medium text-gray-300 hover:text-white hover:bg-[#24273a] rounded-lg transition cursor-pointer">Cancel</button>
+        <button onclick="submitDeleteProject()" id="submitDeleteBtn" class="px-4 py-2 text-xs font-semibold bg-red-600 hover:bg-red-500 text-white rounded-lg transition shadow-sm cursor-pointer active:scale-95">Delete Permanently</button>
       </div>
     </div>
   </div>
@@ -594,13 +556,11 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         </h3>
         <button onclick="closeNewProjectModal()" class="text-gray-400 hover:text-white text-lg font-bold p-1 cursor-pointer">&times;</button>
       </div>
-
       <div class="space-y-4">
         <div>
           <label class="block text-xs font-semibold text-gray-300 mb-1.5">Project Name</label>
           <input type="text" id="newProjName" placeholder="e.g. LLM Inference Benchmark" class="w-full bg-[#11111b] border border-[#363a4f] rounded-lg px-3.5 py-2 text-xs text-white focus:border-blue-500 outline-none font-medium" />
         </div>
-
         <div>
           <label class="block text-xs font-semibold text-gray-300 mb-1.5">LaTeX Document Template</label>
           <select id="newProjTemplate" class="w-full bg-[#11111b] border border-[#363a4f] rounded-lg px-3 py-2 text-xs text-white focus:border-blue-500 outline-none">
@@ -610,14 +570,9 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
           </select>
         </div>
       </div>
-
       <div class="flex items-center justify-end space-x-2.5 pt-2">
-        <button onclick="closeNewProjectModal()" class="px-4 py-2 text-xs font-medium text-gray-300 hover:text-white hover:bg-[#24273a] rounded-lg transition cursor-pointer">
-          Cancel
-        </button>
-        <button onclick="submitNewProject()" id="submitNewProjBtn" class="px-4 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition shadow-sm cursor-pointer active:scale-95">
-          Create & Open
-        </button>
+        <button onclick="closeNewProjectModal()" class="px-4 py-2 text-xs font-medium text-gray-300 hover:text-white hover:bg-[#24273a] rounded-lg transition cursor-pointer">Cancel</button>
+        <button onclick="submitNewProject()" id="submitNewProjBtn" class="px-4 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition shadow-sm cursor-pointer active:scale-95">Create &amp; Open</button>
       </div>
     </div>
   </div>
@@ -633,12 +588,21 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
     let currentProjectId = __CURRENT_PROJ_ID__;
     let projectsList = __PROJECTS_LIST__;
     let currentPdfBase64 = __PDF_BASE64__;
+    let currentPdfHash = __PDF_HASH__;
     let currentPdfDoc = null;
-    let isRenderingPdf = false;
-    let pendingRenderPdf = false;
+    let firstPageUnscaledWidth = 595;
 
-    let activeFile = "main.tex";
+    let projectFiles = __PROJECT_FILES__;
+    let fileContents = __FILE_CONTENTS__;
+    let diskHashes = __FILE_HASHES__;
+    let dirtyFiles = {};
+    let conflictPaused = false;
+    let conflictFilename = null;
+    let syncCheckInFlight = false;
+
+    let activeFile = projectFiles.includes("main.tex") ? "main.tex" : (projectFiles[0] || "main.tex");
     let currentZoom = 100;
+    let zoomDebounceTimer = null;
     let lastExportedType = 'pdf';
     let currentView = 'studio';
 
@@ -647,10 +611,14 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
     let isCompiling = false;
     let pendingCompile = false;
 
-    let fileContents = {
-      "main.tex": __MAIN_TEX__,
-      "references.bib": __REF_BIB__
-    };
+    function escapeHtml(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
 
     function setBackendConnectionState(online, healthData = null) {
       backendOnline = online;
@@ -658,28 +626,29 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       const lbl = document.getElementById('dashBackendLabel');
       const rootLbl = document.getElementById('dashProjectsRootLabel');
       const statusText = document.getElementById('statusText');
+      const statusDot = document.getElementById('statusDot');
       const badge = document.getElementById('statusBadge');
 
       if (online) {
         let portStr = '';
-        try {
-          portStr = new URL(API_BASE).port || '';
-        } catch (e) {}
+        try { portStr = new URL(API_BASE).port || ''; } catch (e) {}
         if (dot) dot.className = "w-2 h-2 rounded-full bg-emerald-400 animate-pulse";
         if (lbl) lbl.innerText = portStr ? `Backend Active (Port ${portStr})` : "Backend Connected";
         if (healthData && healthData.projects_dir && rootLbl) {
           rootLbl.innerText = healthData.projects_dir;
         }
-        if (statusText && statusText.innerText === "Backend Offline") {
+        if (statusText && (statusText.innerText === "Backend Offline" || statusText.innerText === "Offline Preview")) {
           statusText.innerText = "Ready";
-          if (badge) badge.className = "flex items-center space-x-1.5 text-xs text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20";
+          if (statusDot) statusDot.className = "w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse";
+          if (badge) badge.className = "flex items-center space-x-1 text-[11px] text-emerald-400 bg-emerald-500/10 px-2 py-1 rounded-full border border-emerald-500/20 whitespace-nowrap shrink-0";
         }
       } else {
         if (dot) dot.className = "w-2 h-2 rounded-full bg-amber-400";
         if (lbl) lbl.innerText = "Backend Offline (Static View)";
         if (statusText && statusText.innerText === "Ready" && currentPdfBase64) {
           statusText.innerText = "Offline Preview";
-          if (badge) badge.className = "flex items-center space-x-1.5 text-xs text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/20";
+          if (statusDot) statusDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400";
+          if (badge) badge.className = "flex items-center space-x-1 text-[11px] text-amber-400 bg-amber-500/10 px-2 py-1 rounded-full border border-amber-500/20 whitespace-nowrap shrink-0";
         }
       }
     }
@@ -692,9 +661,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         clearTimeout(tid);
         if (res.ok) {
           const data = await res.json();
-          if (data && data.status === 'ok') {
-            return data;
-          }
+          if (data && data.status === 'ok') return data;
         }
       } catch (e) {}
       return null;
@@ -751,20 +718,159 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       }
     }
 
+    function updateDirtyUI() {
+      const ind = document.getElementById('dirtyIndicator');
+      if (ind) {
+        if (dirtyFiles[activeFile]) ind.classList.remove('hidden');
+        else ind.classList.add('hidden');
+      }
+      renderEditorTabs();
+    }
+
+    function renderEditorTabs() {
+      const container = document.getElementById('editorTabsContainer');
+      if (!container) return;
+      const files = (projectFiles && projectFiles.length > 0) ? projectFiles : ['main.tex', 'references.bib'];
+      container.innerHTML = files.map((fname) => {
+        const isActive = fname === activeFile;
+        const isDirty = !!dirtyFiles[fname];
+        const shortName = fname.split('/').pop();
+        const cls = isActive
+          ? 'px-2.5 py-1 bg-[#181825] text-blue-400 font-mono text-[11px] font-semibold rounded-t-md border-t-2 border-blue-500 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0'
+          : 'px-2.5 py-1 text-gray-400 hover:text-gray-200 font-mono text-[11px] rounded-t-md flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0';
+        const dirtyDot = isDirty ? '<span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" title="Unsaved local edits"></span>' : '';
+        return `<button data-filename="${escapeHtml(fname)}" onclick="switchTab(this.dataset.filename)" class="${cls}" title="${escapeHtml(fname)}"><span>${escapeHtml(shortName)}</span>${dirtyDot}</button>`;
+      }).join('');
+    }
+
+    function showConflictBanner(filename, msg) {
+      conflictPaused = true;
+      conflictFilename = filename;
+      if (autoCompileTimer) {
+        clearTimeout(autoCompileTimer);
+        autoCompileTimer = null;
+      }
+      const banner = document.getElementById('conflictBanner');
+      const txt = document.getElementById('conflictBannerText');
+      if (txt) txt.innerText = msg || `${filename} was updated on disk. Auto-compile is paused to prevent overwriting external edits.`;
+      if (banner) banner.classList.remove('hidden');
+      const footer = document.getElementById('syncFooterStatus');
+      if (footer) {
+        footer.className = "text-amber-400 flex items-center gap-1 font-sans whitespace-nowrap truncate";
+        footer.innerText = "Conflict: Disk Changed";
+      }
+    }
+
+    function dismissConflictBanner() {
+      const banner = document.getElementById('conflictBanner');
+      if (banner) banner.classList.add('hidden');
+    }
+
+    async function resolveConflictReload() {
+      conflictPaused = false;
+      conflictFilename = null;
+      dismissConflictBanner();
+      dirtyFiles = {};
+      await switchProject(currentProjectId, { silent: false, forceReload: true });
+      showToast("Reloaded Latest from Disk!", currentProjectId, false);
+    }
+
+    async function resolveConflictOverwrite() {
+      conflictPaused = false;
+      conflictFilename = null;
+      dismissConflictBanner();
+      await triggerCompile(false, true);
+    }
+
+    async function checkDiskSync() {
+      if (!backendOnline || !currentProjectId || currentView !== 'studio' || isCompiling || syncCheckInFlight) return;
+      syncCheckInFlight = true;
+      try {
+        const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/status`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const st = await res.json();
+        const remoteHashes = st.file_hashes || {};
+        const remotePdfHash = st.pdf_hash || '';
+
+        const filesChanged = [];
+        for (const fname of Object.keys(remoteHashes)) {
+          if (diskHashes[fname] !== undefined && remoteHashes[fname] !== diskHashes[fname]) {
+            filesChanged.push(fname);
+          }
+        }
+        const fileListChanged = JSON.stringify(st.files || []) !== JSON.stringify(projectFiles || []);
+        const pdfChanged = !!remotePdfHash && !!currentPdfHash && remotePdfHash !== currentPdfHash;
+
+        if (filesChanged.length === 0 && !pdfChanged && !fileListChanged) return;
+
+        // Check whether any externally modified file has unsaved local edits
+        const activeConflict = filesChanged.find((f) => !!dirtyFiles[f]);
+        if (activeConflict) {
+          showConflictBanner(activeConflict, `${activeConflict} changed externally on disk while you have unsaved edits. Auto-save paused.`);
+          return;
+        }
+
+        // Safe to auto-reload cleanly from disk without losing user edits!
+        const projRes = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}`, { cache: 'no-store' });
+        if (!projRes.ok) return;
+        const data = await projRes.json();
+
+        const textarea = document.getElementById('latexCode');
+        const prevScroll = textarea ? textarea.scrollTop : 0;
+
+        projectFiles = data.files || projectFiles;
+        const incomingContents = data.file_contents || {};
+        const incomingHashes = data.file_hashes || {};
+
+        for (const fname of projectFiles) {
+          if (!dirtyFiles[fname]) {
+            fileContents[fname] = incomingContents[fname] !== undefined ? incomingContents[fname] : (fileContents[fname] || '');
+            diskHashes[fname] = incomingHashes[fname] || '';
+          }
+        }
+        if (textarea && !dirtyFiles[activeFile]) {
+          textarea.value = fileContents[activeFile] || '';
+          textarea.scrollTop = prevScroll;
+          updateLineNumbers();
+        }
+        renderEditorTabs();
+
+        if (data.pdf_base64 && data.pdf_hash !== currentPdfHash) {
+          currentPdfBase64 = data.pdf_base64;
+          currentPdfHash = data.pdf_hash || '';
+          await renderPdfFromBase64(currentPdfBase64, true);
+        }
+
+        const footer = document.getElementById('syncFooterStatus');
+        if (footer) {
+          footer.className = "text-emerald-400 flex items-center gap-1 font-sans whitespace-nowrap truncate";
+          footer.innerText = "Synced from Disk";
+        }
+        if (filesChanged.length > 0) {
+          showToast("Synced Latest Disk Changes", filesChanged.join(', '), false);
+        }
+      } catch (e) {
+        // Ignore transient poll errors; heartbeat handles reconnect
+      } finally {
+        syncCheckInFlight = false;
+      }
+    }
+
     async function init() {
-      // 1. Initialise Code & Line Numbers immediately from embedded payload
+      // 1. Initialise editor, tabs & embedded PDF immediately
+      renderEditorTabs();
       document.getElementById('latexCode').value = fileContents[activeFile] || '';
+      document.getElementById('currentFileNameBadge').innerText = activeFile;
       updateLineNumbers();
       initPdfWorker();
-      setExactZoom(100);
       renderProjectsDashboard(projectsList);
       updateStudioProjectHeader();
 
       if (currentPdfBase64) {
-        renderPdfFromBase64(currentPdfBase64);
+        renderPdfFromBase64(currentPdfBase64, false);
       }
 
-      // 2. Resolve live backend API URL & start self-healing heartbeat loop
+      // 2. Resolve live backend API URL & start self-healing heartbeat + disk-sync loop
       const resolvedUrl = await resolveApiBase();
       startHeartbeatLoop();
 
@@ -778,21 +884,26 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         await fetchProjectsList();
       }
 
-      // 5. Determine initial view cleanly without overwriting valid embedded project
+      // 5. Determine initial view & always sync stale embedded buffers against disk when online
       if (urlView === 'projects' || urlView === 'dashboard') {
         showProjectsDashboard();
       } else if (urlProject) {
         if (resolvedUrl) {
-          await switchProject(urlProject);
+          await switchProject(urlProject, { forceReload: true });
         }
-        switchToStudioView(urlProject);
+        switchToStudioView(currentProjectId);
       } else {
         let targetProj = currentProjectId;
-        if (projectsList.length > 0 && (!targetProj || targetProj === 'default_project' || !projectsList.some(p => p.id === targetProj))) {
+        if (projectsList.length > 0 && (!targetProj || targetProj === 'default_project' || !projectsList.some(p => p.id.toLowerCase() === String(targetProj).toLowerCase()))) {
           targetProj = projectsList[0].id;
         }
-        if (resolvedUrl && targetProj && (!currentPdfBase64 || targetProj !== currentProjectId)) {
-          await switchProject(targetProj);
+        if (resolvedUrl && targetProj) {
+          if (targetProj !== currentProjectId || !currentPdfBase64) {
+            await switchProject(targetProj, { forceReload: true });
+          } else {
+            // Check immediately whether disk is newer than embedded HTML snapshot!
+            await checkDiskSync();
+          }
         } else {
           currentProjectId = targetProj;
           updateStudioProjectHeader();
@@ -800,22 +911,23 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         switchToStudioView(currentProjectId);
       }
 
+      // Sync immediately whenever user returns to this tab/sidecar panel
+      window.addEventListener('focus', () => checkDiskSync());
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) checkDiskSync();
+      });
+
       document.addEventListener('click', (e) => {
         const menu = document.getElementById('projectSwitcherMenu');
         if (menu && !menu.classList.contains('hidden')) {
-          if (!menu.parentElement.contains(e.target)) {
-            menu.classList.add('hidden');
-          }
+          if (!menu.parentElement.contains(e.target)) menu.classList.add('hidden');
         }
       });
 
-      // Keyboard shortcuts
       document.addEventListener('keydown', (e) => {
         if ((e.ctrlKey || e.metaKey) && (e.key === 'Enter' || e.key === 's')) {
           e.preventDefault();
-          if (currentView === 'studio') {
-            triggerCompile(false);
-          }
+          if (currentView === 'studio') triggerCompile(false);
         }
         if (e.key === 'Escape') {
           closeRenameModal();
@@ -827,22 +939,21 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         }
       });
 
-      // Realtime typing listener
       document.getElementById('latexCode').addEventListener('input', () => {
         fileContents[activeFile] = document.getElementById('latexCode').value;
+        dirtyFiles[activeFile] = true;
+        updateDirtyUI();
         updateLineNumbers();
-        scheduleAutoCompile();
+        if (!conflictPaused) scheduleAutoCompile();
       });
 
-      // Ctrl + Wheel to Zoom in/out smoothly by 1%
       document.getElementById('pagesViewport').addEventListener('wheel', (e) => {
         if (e.ctrlKey) {
           e.preventDefault();
-          stepZoom(e.deltaY < 0 ? 1 : -1);
+          stepZoom(e.deltaY < 0 ? 5 : -5);
         }
       }, { passive: false });
 
-      // Graceful disconnect on window unload
       window.addEventListener('beforeunload', () => {
         try { navigator.sendBeacon(`${API_BASE}/api/client-disconnect`); } catch (e) {}
       });
@@ -851,18 +962,15 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       });
     }
 
-    // Realtime Auto-Compile Debounce Engine
     function scheduleAutoCompile() {
-      if (!autoCompileEnabled) return;
+      if (!autoCompileEnabled || conflictPaused) return;
       if (autoCompileTimer) clearTimeout(autoCompileTimer);
 
       const statusText = document.getElementById('statusText');
-      if (!isCompiling) {
-        statusText.innerText = "Typing...";
-      }
+      if (!isCompiling && statusText) statusText.innerText = "Typing...";
 
       autoCompileTimer = setTimeout(() => {
-        triggerCompile(true);
+        if (!conflictPaused) triggerCompile(true);
       }, 1000);
     }
 
@@ -873,18 +981,17 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       const label = document.getElementById('autoCompileLabel');
 
       if (autoCompileEnabled) {
-        btn.className = "flex items-center space-x-1.5 text-xs bg-[#24273a] hover:bg-[#313244] text-emerald-400 px-2.5 py-1.5 rounded-lg border border-emerald-500/30 transition font-medium cursor-pointer active:scale-95";
+        btn.className = "flex items-center space-x-1 text-[11px] bg-[#24273a] hover:bg-[#313244] text-emerald-400 px-2 py-1 rounded-lg border border-emerald-500/30 transition font-medium cursor-pointer active:scale-95 whitespace-nowrap shrink-0";
         dot.className = "w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse";
         label.innerText = "Live: ON";
-        scheduleAutoCompile();
+        if (dirtyFiles[activeFile] && !conflictPaused) scheduleAutoCompile();
       } else {
-        btn.className = "flex items-center space-x-1.5 text-xs bg-[#1f202e] hover:bg-[#28293d] text-gray-400 px-2.5 py-1.5 rounded-lg border border-gray-700 transition font-medium cursor-pointer active:scale-95";
+        btn.className = "flex items-center space-x-1 text-[11px] bg-[#1f202e] hover:bg-[#28293d] text-gray-400 px-2 py-1 rounded-lg border border-gray-700 transition font-medium cursor-pointer active:scale-95 whitespace-nowrap shrink-0";
         dot.className = "w-1.5 h-1.5 rounded-full bg-gray-500";
         label.innerText = "Live: OFF";
       }
     }
 
-    // Self-healing Heartbeat loop
     function startHeartbeatLoop() {
       setInterval(async () => {
         try {
@@ -894,25 +1001,24 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
               setBackendConnectionState(true);
               await fetchProjectsList();
             }
+            await checkDiskSync();
             return;
           }
         } catch (e) {}
         const reconnected = await resolveApiBase();
         if (reconnected) {
           await fetchProjectsList();
+          await checkDiskSync();
         }
       }, 3000);
     }
 
-    // Fetch projects from backend
     async function fetchProjectsList() {
       try {
-        const res = await fetch(`${API_BASE}/api/projects`);
+        const res = await fetch(`${API_BASE}/api/projects`, { cache: 'no-store' });
         if (res.ok) {
           const data = await res.json();
-          if (data.projects) {
-            projectsList = data.projects;
-          }
+          if (data.projects) projectsList = data.projects;
           setBackendConnectionState(true);
         }
       } catch (err) {
@@ -922,12 +1028,13 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       updateStudioProjectHeader();
     }
 
-    /* VIEW SWITCHING ENGINE */
     function showProjectsDashboard() {
       currentView = 'dashboard';
       document.getElementById('studioView').classList.add('hidden');
       document.getElementById('projectsDashboardView').classList.remove('hidden');
       document.getElementById('projectsDashboardView').classList.add('flex');
+      const menu = document.getElementById('projectSwitcherMenu');
+      if (menu) menu.classList.add('hidden');
 
       try {
         const url = new URL(window.location);
@@ -937,19 +1044,13 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       } catch (e) {}
 
       fetchProjectsList();
-      
       const returnBtn = document.getElementById('dashReturnToEditorBtn');
-      if (currentProjectId) {
-        returnBtn.classList.remove('hidden');
-      } else {
-        returnBtn.classList.add('hidden');
-      }
+      if (currentProjectId) returnBtn.classList.remove('hidden');
+      else returnBtn.classList.add('hidden');
     }
 
     function returnToEditor() {
-      if (currentProjectId) {
-        switchToStudioView(currentProjectId);
-      }
+      if (currentProjectId) switchToStudioView(currentProjectId);
     }
 
     async function switchToStudioView(projId) {
@@ -958,8 +1059,8 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       document.getElementById('projectsDashboardView').classList.remove('flex');
       document.getElementById('studioView').classList.remove('hidden');
 
-      if (projId && projId !== currentProjectId) {
-        await switchProject(projId);
+      if (projId && projId.toLowerCase() !== String(currentProjectId).toLowerCase()) {
+        await switchProject(projId, { forceReload: true });
       } else {
         updateStudioProjectHeader();
         try {
@@ -972,13 +1073,14 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
     }
 
     function updateStudioProjectHeader() {
-      const p = projectsList.find(x => x.id === currentProjectId);
+      const p = projectsList.find(x => x.id.toLowerCase() === String(currentProjectId).toLowerCase());
       const titleElem = document.getElementById('studioProjectTitle');
       if (p) {
+        currentProjectId = p.id;
         titleElem.innerText = p.name;
         titleElem.title = `${p.name} (${p.id})`;
       } else {
-        titleElem.innerText = currentProjectId.replace(/_/g, ' ').replace(/\\b\\w/g, l => l.toUpperCase());
+        titleElem.innerText = String(currentProjectId || '').replace(/_/g, ' ').replace(/\\b\\w/g, l => l.toUpperCase());
       }
       renderProjectSwitcherList();
     }
@@ -999,12 +1101,12 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         return;
       }
       container.innerHTML = projectsList.map(p => {
-        const active = p.id === currentProjectId;
+        const active = p.id.toLowerCase() === String(currentProjectId).toLowerCase();
         return `
-          <button onclick="selectFromSwitcher('${p.id}')" class="w-full text-left px-3 py-2 hover:bg-[#24273a] transition flex items-center justify-between gap-2 cursor-pointer ${active ? 'bg-blue-600/15 border-l-2 border-blue-500' : ''}">
+          <button data-proj-id="${escapeHtml(p.id)}" onclick="selectFromSwitcher(this.dataset.projId)" class="w-full text-left px-3 py-2 hover:bg-[#24273a] transition flex items-center justify-between gap-2 cursor-pointer ${active ? 'bg-blue-600/15 border-l-2 border-blue-500' : ''}">
             <div class="min-w-0">
-              <div class="text-xs font-medium ${active ? 'text-blue-300' : 'text-gray-200'} truncate">${p.name}</div>
-              <div class="text-[10px] font-mono text-gray-500 truncate">${p.workspace ? p.workspace + ' / ' : ''}${p.id}</div>
+              <div class="text-xs font-medium ${active ? 'text-blue-300' : 'text-gray-200'} truncate">${escapeHtml(p.name)}</div>
+              <div class="text-[10px] font-mono text-gray-500 truncate">${p.workspace ? escapeHtml(p.workspace) + ' / ' : ''}${escapeHtml(p.id)}</div>
             </div>
             <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#11111b] text-gray-400 border border-[#28283d] shrink-0">${p.page_count || 0}p</span>
           </button>
@@ -1018,7 +1120,6 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       await switchToStudioView(projId);
     }
 
-    /* PROJECTS DASHBOARD RENDERING */
     function renderProjectsDashboard(list) {
       const tbody = document.getElementById('projectsTableBody');
       const emptyState = document.getElementById('projectsEmptyState');
@@ -1035,60 +1136,49 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       emptyState.classList.add('hidden');
       tbody.innerHTML = list.map(p => `
         <tr class="hover:bg-[#1e1e2e]/70 transition group">
-          <td class="py-3 px-5">
-            <div class="flex items-center space-x-3">
-              <div class="w-8 h-8 rounded-lg bg-blue-500/10 text-blue-400 border border-blue-500/20 flex items-center justify-center shrink-0">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+          <td class="py-3 px-4">
+            <div class="flex items-center space-x-2.5">
+              <div class="w-7 h-7 rounded-lg bg-blue-500/10 text-blue-400 border border-blue-500/20 flex items-center justify-center shrink-0">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
               </div>
               <div class="min-w-0">
-                <button onclick="switchToStudioView('${p.id}')" class="text-left font-semibold text-white text-xs hover:text-blue-400 transition cursor-pointer group-hover:underline block truncate max-w-[320px]">
-                  ${p.name}
+                <button data-proj-id="${escapeHtml(p.id)}" onclick="switchToStudioView(this.dataset.projId)" class="text-left font-semibold text-white text-xs hover:text-blue-400 transition cursor-pointer group-hover:underline block truncate max-w-[280px]">
+                  ${escapeHtml(p.name)}
                 </button>
-                <div class="text-[10px] text-gray-500 font-mono truncate max-w-[320px]">${p.workspace ? p.workspace + ' / ' : ''}${p.id}</div>
+                <div class="text-[10px] text-gray-500 font-mono truncate max-w-[280px]">${p.workspace ? escapeHtml(p.workspace) + ' / ' : ''}${escapeHtml(p.id)}</div>
               </div>
             </div>
           </td>
-
-          <td class="py-3 px-4">
+          <td class="py-3 px-3">
             <span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-[#24273a] text-gray-300 border border-[#363a4f]">
-              ${p.doc_class || 'article'}
+              ${escapeHtml(p.doc_class || 'article')}
             </span>
           </td>
-
-          <td class="py-3 px-4">
-            ${p.has_pdf 
-              ? `<span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium text-emerald-400 bg-emerald-500/10 border border-emerald-500/20">&#10003; ${p.page_count} ${p.page_count === 1 ? 'page' : 'pages'}</span>`
-              : `<span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium text-amber-400 bg-amber-500/10 border border-amber-500/20">Not compiled</span>`
+          <td class="py-3 px-3">
+            ${p.has_pdf
+              ? `<span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 whitespace-nowrap">&#10003; ${p.page_count} ${p.page_count === 1 ? 'page' : 'pages'}</span>`
+              : `<span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium text-amber-400 bg-amber-500/10 border border-amber-500/20 whitespace-nowrap">Not compiled</span>`
             }
           </td>
-
-          <td class="py-3 px-4 text-gray-400 text-[11px] whitespace-nowrap">
-            ${p.updated_at_str || 'Recently'}
+          <td class="py-3 px-3 text-gray-400 text-[11px] whitespace-nowrap">
+            ${escapeHtml(p.updated_at_str || 'Recently')}
           </td>
-
-          <td class="py-3 px-5 text-right whitespace-nowrap">
-            <div class="flex items-center justify-end space-x-1.5">
-              <button onclick="switchToStudioView('${p.id}')" class="px-2.5 py-1 text-[11px] font-semibold bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white rounded-md transition cursor-pointer active:scale-95 flex items-center gap-1" title="Open in Studio Editor">
-                <span>Open</span>
-              </button>
-
-              <button onclick="openRenameModal('${p.id}', '${p.name.replace(/'/g, "\\\\'")}')" class="p-1.5 hover:bg-[#28283d] text-gray-400 hover:text-white rounded-md transition cursor-pointer" title="Rename project">
+          <td class="py-3 px-4 text-right whitespace-nowrap">
+            <div class="flex items-center justify-end space-x-1">
+              <button data-proj-id="${escapeHtml(p.id)}" onclick="switchToStudioView(this.dataset.projId)" class="px-2 py-1 text-[11px] font-semibold bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white rounded-md transition cursor-pointer active:scale-95" title="Open in Studio Editor">Open</button>
+              <button data-proj-id="${escapeHtml(p.id)}" data-proj-name="${escapeHtml(p.name)}" onclick="openRenameModal(this.dataset.projId, this.dataset.projName)" class="p-1.5 hover:bg-[#28283d] text-gray-400 hover:text-white rounded-md transition cursor-pointer" title="Rename project">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
               </button>
-
-              <button onclick="duplicateProject('${p.id}')" class="p-1.5 hover:bg-[#28283d] text-gray-400 hover:text-blue-400 rounded-md transition cursor-pointer" title="Duplicate project">
+              <button data-proj-id="${escapeHtml(p.id)}" onclick="duplicateProject(this.dataset.projId)" class="p-1.5 hover:bg-[#28283d] text-gray-400 hover:text-blue-400 rounded-md transition cursor-pointer" title="Duplicate project">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
               </button>
-
-              <button onclick="exportDownloadsForProj('${p.id}', 'pdf')" class="p-1.5 hover:bg-emerald-500/20 text-gray-400 hover:text-emerald-400 rounded-md transition cursor-pointer" title="Download PDF to system Downloads folder">
+              <button data-proj-id="${escapeHtml(p.id)}" onclick="exportDownloadsForProj(this.dataset.projId, 'pdf')" class="p-1.5 hover:bg-emerald-500/20 text-gray-400 hover:text-emerald-400 rounded-md transition cursor-pointer" title="Download PDF">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
               </button>
-
-              <button onclick="exportDownloadsForProj('${p.id}', 'zip')" class="p-1.5 hover:bg-purple-500/20 text-gray-400 hover:text-purple-400 rounded-md transition cursor-pointer" title="Download Overleaf ZIP to system Downloads folder">
+              <button data-proj-id="${escapeHtml(p.id)}" onclick="exportDownloadsForProj(this.dataset.projId, 'zip')" class="p-1.5 hover:bg-purple-500/20 text-gray-400 hover:text-purple-400 rounded-md transition cursor-pointer" title="Download Overleaf ZIP">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"/></svg>
               </button>
-
-              <button onclick="openDeleteModal('${p.id}', '${p.name.replace(/'/g, "\\\\'")}')" class="p-1.5 hover:bg-red-500/20 text-gray-400 hover:text-red-400 rounded-md transition cursor-pointer" title="Delete project">
+              <button data-proj-id="${escapeHtml(p.id)}" data-proj-name="${escapeHtml(p.name)}" onclick="openDeleteModal(this.dataset.projId, this.dataset.projName)" class="p-1.5 hover:bg-red-500/20 text-gray-400 hover:text-red-400 rounded-md transition cursor-pointer" title="Delete project">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
               </button>
             </div>
@@ -1099,14 +1189,12 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
 
     function onSearchProjects(query) {
       const q = query.toLowerCase().trim();
-      if (!q) {
-        renderProjectsDashboard(projectsList);
-        return;
-      }
-      const filtered = projectsList.filter(p => 
-        p.name.toLowerCase().includes(q) || 
-        p.id.toLowerCase().includes(q) ||
-        (p.doc_class && p.doc_class.toLowerCase().includes(q))
+      if (!q) { renderProjectsDashboard(projectsList); return; }
+      const filtered = projectsList.filter(p =>
+        String(p.name || '').toLowerCase().includes(q) ||
+        String(p.id || '').toLowerCase().includes(q) ||
+        String(p.workspace || '').toLowerCase().includes(q) ||
+        String(p.doc_class || '').toLowerCase().includes(q)
       );
       renderProjectsDashboard(filtered);
     }
@@ -1115,11 +1203,9 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       await fetchProjectsList();
     }
 
-    /* RENAME PROJECT ENGINE */
     function triggerRenameFromHeader() {
-      const p = projectsList.find(x => x.id === currentProjectId);
-      const name = p ? p.name : currentProjectId;
-      openRenameModal(currentProjectId, name);
+      const p = projectsList.find(x => x.id.toLowerCase() === String(currentProjectId).toLowerCase());
+      openRenameModal(currentProjectId, p ? p.name : currentProjectId);
     }
 
     function openRenameModal(projId, currentName) {
@@ -1143,21 +1229,18 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       const btn = document.getElementById('submitRenameBtn');
       btn.disabled = true;
       btn.innerText = "Saving...";
-
       try {
-        const res = await fetch(`${API_BASE}/api/projects/${projId}/rename`, {
+        const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(projId)}/rename`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ new_name: newName })
         });
         const data = await res.json();
-        if (data.success) {
-          if (currentProjectId === projId) {
-            currentProjectId = data.id;
-          }
+        if (res.ok && data.success) {
+          if (currentProjectId === projId) currentProjectId = data.id;
           await fetchProjectsList();
           closeRenameModal();
-          showToast("Project Renamed Successfully!", newName);
+          showToast("Project Renamed Successfully!", newName, false);
         } else {
           alert("Rename failed: " + (data.detail || "Unknown error"));
         }
@@ -1169,7 +1252,6 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       }
     }
 
-    /* DELETE PROJECT ENGINE */
     function openDeleteModal(projId, name) {
       document.getElementById('deleteTargetProjectId').value = projId;
       document.getElementById('deleteProjectNameDisplay').innerText = `"${name || projId}"`;
@@ -1187,20 +1269,17 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       const btn = document.getElementById('submitDeleteBtn');
       btn.disabled = true;
       btn.innerText = "Deleting...";
-
       try {
-        const res = await fetch(`${API_BASE}/api/projects/${projId}/delete`, {
-          method: 'POST'
-        });
+        const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(projId)}/delete`, { method: 'POST' });
         const data = await res.json();
-        if (data.success) {
+        if (res.ok && data.success) {
           closeDeleteModal();
           await fetchProjectsList();
-          showToast("Project Deleted", projId);
+          showToast("Project Deleted", projId, false);
           if (currentProjectId === projId) {
             if (projectsList.length > 0) {
-              currentProjectId = projectsList[0].id;
-              await switchToStudioView(currentProjectId);
+              await switchProject(projectsList[0].id, { forceReload: true });
+              switchToStudioView(projectsList[0].id);
             } else {
               showProjectsDashboard();
             }
@@ -1216,16 +1295,13 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       }
     }
 
-    /* DUPLICATE PROJECT ENGINE */
     async function duplicateProject(projId) {
       try {
-        const res = await fetch(`${API_BASE}/api/projects/${projId}/duplicate`, {
-          method: 'POST'
-        });
+        const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(projId)}/duplicate`, { method: 'POST' });
         const data = await res.json();
-        if (data.success) {
+        if (res.ok && data.success) {
           await fetchProjectsList();
-          showToast("Project Cloned Successfully!", data.name);
+          showToast("Project Cloned Successfully!", data.name, false);
         } else {
           alert("Failed to duplicate project: " + (data.detail || "Unknown error"));
         }
@@ -1235,17 +1311,22 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
     }
 
     /* PDF.JS RENDERING & SELECTABLE TEXT ENGINE */
-    async function renderPdfFromBase64(b64Data) {
+    async function renderPdfFromBase64(b64Data, preserveScroll = false) {
+      const viewport = document.getElementById('pagesViewport');
+      const prevScrollTop = (preserveScroll && viewport) ? viewport.scrollTop : 0;
+
       if (!b64Data) {
-        document.getElementById('pagesViewport').innerHTML = 
-          '<div class="text-gray-400 text-xs py-14">No compiled PDF found. Click Recompile.</div>';
+        if (currentPdfDoc) {
+          try { await currentPdfDoc.destroy(); } catch (e) {}
+          currentPdfDoc = null;
+        }
+        viewport.innerHTML = '<div class="text-gray-400 text-xs py-14">No compiled PDF found. Click Recompile.</div>';
         return;
       }
 
       if (typeof pdfjsLib === 'undefined') {
-        document.getElementById('pagesViewport').innerHTML = 
-          '<div class="text-amber-400 text-xs py-14">PDF engine initializing, please wait...</div>';
-        setTimeout(() => renderPdfFromBase64(b64Data), 150);
+        viewport.innerHTML = '<div class="text-amber-400 text-xs py-14">PDF engine initializing, please wait...</div>';
+        setTimeout(() => renderPdfFromBase64(b64Data, preserveScroll), 150);
         return;
       }
 
@@ -1257,19 +1338,32 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
           bytes[i] = binaryString.charCodeAt(i);
         }
 
+        const oldDoc = currentPdfDoc;
         const loadingTask = pdfjsLib.getDocument({
           data: bytes,
           cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
           cMapPacked: true
         });
-
         currentPdfDoc = await loadingTask.promise;
+        if (oldDoc && oldDoc !== currentPdfDoc) {
+          try { oldDoc.destroy(); } catch (e) {}
+        }
+
+        try {
+          const p1 = await currentPdfDoc.getPage(1);
+          firstPageUnscaledWidth = p1.getViewport({ scale: 1 }).width || 595;
+        } catch (e) {
+          firstPageUnscaledWidth = 595;
+        }
+
         document.getElementById('pageCountBadge').innerText = `Page 1 of ${currentPdfDoc.numPages}`;
         await renderAllPages();
+        if (preserveScroll && viewport) {
+          viewport.scrollTop = prevScrollTop;
+        }
       } catch (err) {
         console.error("PDF.js render error:", err);
-        document.getElementById('pagesViewport').innerHTML = 
-          `<div class="text-red-400 text-xs py-14">Error loading PDF preview: ${err.message}</div>`;
+        viewport.innerHTML = `<div class="text-red-400 text-xs py-14">Error loading PDF preview: ${escapeHtml(err.message)}</div>`;
       }
     }
 
@@ -1358,7 +1452,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
 
       const viewport = document.getElementById('pagesViewport');
       const numPages = currentPdfDoc.numPages;
-      const targetWidth = Math.round(595 * (currentZoom / 100));
+      const targetWidth = Math.round(firstPageUnscaledWidth * (currentZoom / 100));
 
       let estHeight = Math.round(targetWidth * 1.414);
       try {
@@ -1400,13 +1494,11 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         });
       }
 
-      // Eagerly render first 3 pages immediately for instant feedback
       const eagerCount = Math.min(numPages, 3);
       for (let p = 1; p <= eagerCount; p++) {
         renderSinglePage(p, targetWidth, gen);
       }
 
-      // Lazy-render remaining pages on scroll via IntersectionObserver
       if ('IntersectionObserver' in window) {
         pageObserver = new IntersectionObserver((entries) => {
           for (const entry of entries) {
@@ -1428,7 +1520,6 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       }
     }
 
-    /* 1% Precision Zoom Engine */
     function setExactZoom(newPercent) {
       currentZoom = Math.max(20, Math.min(300, Math.round(newPercent)));
       document.getElementById('zoomInput').value = currentZoom;
@@ -1439,18 +1530,26 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       setExactZoom(currentZoom + delta);
     }
 
-    function onZoomInputChange(val) {
+    function onZoomInputDebounced(val) {
+      if (zoomDebounceTimer) clearTimeout(zoomDebounceTimer);
+      zoomDebounceTimer = setTimeout(() => {
+        const num = parseInt(val, 10);
+        if (!isNaN(num) && num >= 20 && num <= 300) setExactZoom(num);
+      }, 300);
+    }
+
+    function onZoomInputCommit(val) {
+      if (zoomDebounceTimer) clearTimeout(zoomDebounceTimer);
       const num = parseInt(val, 10);
-      if (!isNaN(num)) {
-        setExactZoom(num);
-      }
+      if (!isNaN(num)) setExactZoom(num);
+      else document.getElementById('zoomInput').value = currentZoom;
     }
 
     function fitWidth() {
       const viewport = document.getElementById('pagesViewport');
-      const availWidth = viewport.clientWidth - 48;
-      if (availWidth > 200) {
-        const percent = Math.round((availWidth / 595) * 100);
+      const availWidth = viewport.clientWidth - 40;
+      if (availWidth > 180) {
+        const percent = Math.round((availWidth / (firstPageUnscaledWidth || 595)) * 100);
         setExactZoom(percent);
       }
     }
@@ -1458,16 +1557,8 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
     function switchTab(fileName) {
       activeFile = fileName;
       document.getElementById('currentFileNameBadge').innerText = fileName;
-
-      if (fileName === 'main.tex') {
-        document.getElementById('tabMainTex').className = 'px-3 py-1.5 bg-[#181825] text-blue-400 font-mono text-[11px] font-semibold rounded-t-md border-t-2 border-blue-500 flex items-center gap-1.5 transition cursor-pointer';
-        document.getElementById('tabBib').className = 'px-3 py-1.5 text-gray-400 hover:text-gray-200 font-mono text-[11px] rounded-t-md flex items-center gap-1.5 transition cursor-pointer';
-      } else {
-        document.getElementById('tabBib').className = 'px-3 py-1.5 bg-[#181825] text-blue-400 font-mono text-[11px] font-semibold rounded-t-md border-t-2 border-blue-500 flex items-center gap-1.5 transition cursor-pointer';
-        document.getElementById('tabMainTex').className = 'px-3 py-1.5 text-gray-400 hover:text-gray-200 font-mono text-[11px] rounded-t-md flex items-center gap-1.5 transition cursor-pointer';
-      }
-
       document.getElementById('latexCode').value = fileContents[fileName] || '';
+      updateDirtyUI();
       updateLineNumbers();
     }
 
@@ -1483,7 +1574,8 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       document.getElementById('lineNumbers').scrollTop = textarea.scrollTop;
     }
 
-    async function triggerCompile(isAuto = false) {
+    async function triggerCompile(isAuto = false, force = false) {
+      if (conflictPaused && !force) return;
       if (isCompiling) {
         pendingCompile = true;
         return;
@@ -1493,6 +1585,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
 
       const btn = document.getElementById('recompileBtn');
       const badge = document.getElementById('statusBadge');
+      const statusDot = document.getElementById('statusDot');
       const statusText = document.getElementById('statusText');
       const timeReadout = document.getElementById('compileTime');
       const progressLine = document.getElementById('compileProgressLine');
@@ -1500,25 +1593,31 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
 
       btn.disabled = true;
       statusText.innerText = "Compiling...";
-      badge.className = "flex items-center space-x-1.5 text-xs text-blue-400 bg-blue-500/10 px-2.5 py-1 rounded-full border border-blue-500/20";
+      if (statusDot) statusDot.className = "w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse";
+      badge.className = "flex items-center space-x-1 text-[11px] text-blue-400 bg-blue-500/10 px-2 py-1 rounded-full border border-blue-500/20 whitespace-nowrap shrink-0";
       progressLine.classList.remove('hidden');
       livePill.classList.remove('hidden');
       livePill.classList.add('flex');
 
+      const compiledFile = activeFile;
       const currentCode = document.getElementById('latexCode').value;
-      fileContents[activeFile] = currentCode;
+      fileContents[compiledFile] = currentCode;
+      const expectedHash = (!force && diskHashes[compiledFile]) ? diskHashes[compiledFile] : null;
 
       try {
+        const payload = {
+          project_id: currentProjectId,
+          code: currentCode,
+          filename: compiledFile,
+          expected_hash: expectedHash,
+          force: force
+        };
         let res;
         try {
           res = await fetch(`${API_BASE}/api/compile`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ 
-              project_id: currentProjectId, 
-              code: currentCode,
-              filename: activeFile
-            })
+            body: JSON.stringify(payload)
           });
         } catch (netErr) {
           const recovered = await resolveApiBase();
@@ -1526,33 +1625,65 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
           res = await fetch(`${API_BASE}/api/compile`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ 
-              project_id: currentProjectId, 
-              code: currentCode,
-              filename: activeFile
-            })
+            body: JSON.stringify(payload)
           });
         }
 
         const data = await res.json();
         setBackendConnectionState(true);
+
+        if (res.status === 409 || data.conflict) {
+          statusText.innerText = "Disk Conflict";
+          if (statusDot) statusDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400";
+          badge.className = "flex items-center space-x-1 text-[11px] text-amber-400 bg-amber-500/10 px-2 py-1 rounded-full border border-amber-500/20 whitespace-nowrap shrink-0";
+          showConflictBanner(data.filename || compiledFile, data.error);
+          return;
+        }
+
+        if (!res.ok) {
+          statusText.innerText = "Server Error";
+          badge.className = "flex items-center space-x-1 text-[11px] text-red-400 bg-red-500/10 px-2 py-1 rounded-full border border-red-500/20 whitespace-nowrap shrink-0";
+          showErrorDrawer(data.detail || data.error || `HTTP ${res.status}`);
+          return;
+        }
+
+        if (data.file_hash) {
+          diskHashes[compiledFile] = data.file_hash;
+          // Clear dirty flag only if user didn't type more while compile was running
+          if (fileContents[compiledFile] === currentCode) {
+            dirtyFiles[compiledFile] = false;
+          }
+          updateDirtyUI();
+        }
+
         if (data.success) {
           currentPdfBase64 = data.pdf_base64;
-          await renderPdfFromBase64(currentPdfBase64);
-          timeReadout.innerHTML = `&#10003; ${data.compile_time}s compile`;
-          statusText.innerText = "Compiled successfully";
-          badge.className = "flex items-center space-x-1.5 text-xs text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20";
+          currentPdfHash = data.pdf_hash || currentPdfHash;
+          await renderPdfFromBase64(currentPdfBase64, true);
+          timeReadout.innerHTML = `&#10003; ${data.compile_time}s`;
+          statusText.innerText = "Compiled";
+          if (statusDot) statusDot.className = "w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse";
+          badge.className = "flex items-center space-x-1 text-[11px] text-emerald-400 bg-emerald-500/10 px-2 py-1 rounded-full border border-emerald-500/20 whitespace-nowrap shrink-0";
           dismissErrorDrawer();
+          dismissConflictBanner();
+          conflictPaused = false;
+          const footer = document.getElementById('syncFooterStatus');
+          if (footer) {
+            footer.className = "text-emerald-400 flex items-center gap-1 font-sans whitespace-nowrap truncate";
+            footer.innerText = "Disk-Sync Active";
+          }
         } else {
           statusText.innerText = "Syntax Notice";
-          badge.className = "flex items-center space-x-1.5 text-xs text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/20";
+          if (statusDot) statusDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400";
+          badge.className = "flex items-center space-x-1 text-[11px] text-amber-400 bg-amber-500/10 px-2 py-1 rounded-full border border-amber-500/20 whitespace-nowrap shrink-0";
           showErrorDrawer(data.error);
         }
       } catch (err) {
         console.error("Local API compile error:", err);
         setBackendConnectionState(false);
         statusText.innerText = "Backend Offline";
-        badge.className = "flex items-center space-x-1.5 text-xs text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/20";
+        if (statusDot) statusDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400";
+        badge.className = "flex items-center space-x-1 text-[11px] text-amber-400 bg-amber-500/10 px-2 py-1 rounded-full border border-amber-500/20 whitespace-nowrap shrink-0";
       } finally {
         isCompiling = false;
         btn.disabled = false;
@@ -1560,7 +1691,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         livePill.classList.add('hidden');
         livePill.classList.remove('flex');
 
-        if (pendingCompile) {
+        if (pendingCompile && !conflictPaused) {
           pendingCompile = false;
           triggerCompile(true);
         }
@@ -1575,8 +1706,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
     }
 
     function dismissErrorDrawer() {
-      const drawer = document.getElementById('errorDrawer');
-      drawer.classList.add('hidden');
+      document.getElementById('errorDrawer').classList.add('hidden');
     }
 
     async function exportDownloads(type) {
@@ -1604,13 +1734,11 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
           if (!recovered) throw new Error("Backend offline");
         }
 
-        const res = await fetch(`${API_BASE}/api/projects/${projId}/export-downloads`, {
-          method: 'POST'
-        });
+        const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(projId)}/export-downloads`, { method: 'POST' });
+        if (!res.ok) throw new Error(`Export failed (HTTP ${res.status})`);
         const data = await res.json();
 
-        // Stream binary via Blob so download works reliably even inside isolated webviews
-        const dlRes = await fetch(`${API_BASE}/api/projects/${projId}/download/${type}`);
+        const dlRes = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(projId)}/download/${type}`);
         if (dlRes.ok) {
           const blob = await dlRes.blob();
           triggerBlobDownload(blob, filename);
@@ -1619,28 +1747,32 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
         if (data.success) {
           showToast(
             type === 'zip' ? "Overleaf ZIP Saved to Downloads!" : "PDF Saved to Downloads!",
-            type === 'zip' ? data.zip_file : data.pdf_file
+            type === 'zip' ? data.zip_file : data.pdf_file,
+            true
           );
         }
       } catch (err) {
         if (type === 'pdf' && currentPdfBase64 && (projId === currentProjectId || projectsList.length <= 1)) {
           const binaryString = atob(currentPdfBase64);
           const bytes = new Uint8Array(binaryString.length);
-          for (let i = 0; i < binaryString.length; i++) {
-            bytes[i] = binaryString.charCodeAt(i);
-          }
+          for (let i = 0; i < binaryString.length; i++) bytes[i] = binaryString.charCodeAt(i);
           triggerBlobDownload(new Blob([bytes], { type: 'application/pdf' }), filename);
-          showToast("PDF Downloaded (Offline Copy)!", filename);
+          showToast("PDF Downloaded (Offline Copy)!", filename, false);
           return;
         }
         showErrorDrawer("Backend server offline. Open the [LaTeX Studio] sidecar panel or run ensure_server.py to export " + (type === 'zip' ? "Overleaf ZIP bundles." : "this project."));
       }
     }
 
-    function showToast(title, filePath) {
+    function showToast(title, filePath, showOpenBtn = true) {
       const toast = document.getElementById('toastNotification');
+      const btn = document.getElementById('toastExplorerBtn');
       document.getElementById('toastTitle').innerText = title;
       document.getElementById('toastMsg').innerText = filePath;
+      if (btn) {
+        if (showOpenBtn) btn.classList.remove('hidden');
+        else btn.classList.add('hidden');
+      }
 
       toast.classList.remove('translate-y-[-140px]', 'opacity-0', 'pointer-events-none');
       toast.classList.add('translate-y-0', 'opacity-100');
@@ -1648,7 +1780,7 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       setTimeout(() => {
         toast.classList.add('translate-y-[-140px]', 'opacity-0', 'pointer-events-none');
         toast.classList.remove('translate-y-0', 'opacity-100');
-      }, 7000);
+      }, 5000);
     }
 
     async function openInExplorer() {
@@ -1663,43 +1795,59 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       }
     }
 
-    async function switchProject(projId) {
-      currentProjectId = projId;
-      updateStudioProjectHeader();
-
-      try {
-        const url = new URL(window.location);
-        url.searchParams.delete('view');
-        url.searchParams.set('project', projId);
-        window.history.replaceState({}, '', url);
-      } catch (e) {}
-
+    async function switchProject(projId, opts = {}) {
       const statusText = document.getElementById('statusText');
-      statusText.innerText = `Loading ${projId}...`;
+      if (statusText) statusText.innerText = `Loading...`;
 
       try {
-        const res = await fetch(`${API_BASE}/api/projects/${projId}`);
+        const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(projId)}`, { cache: 'no-store' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        
-        fileContents["main.tex"] = data.code || '';
-        fileContents["references.bib"] = data.bib_code || '';
-        document.getElementById('latexCode').value = fileContents[activeFile];
+
+        currentProjectId = data.id || projId;
+        projectFiles = data.files || ['main.tex', 'references.bib'];
+        fileContents = data.file_contents || {
+          "main.tex": data.code || '',
+          "references.bib": data.bib_code || ''
+        };
+        diskHashes = data.file_hashes || {};
+        dirtyFiles = {};
+        conflictPaused = false;
+        conflictFilename = null;
+        dismissConflictBanner();
+
+        if (!projectFiles.includes(activeFile)) {
+          activeFile = projectFiles.includes('main.tex') ? 'main.tex' : projectFiles[0];
+        }
+
+        document.getElementById('currentFileNameBadge').innerText = activeFile;
+        document.getElementById('latexCode').value = fileContents[activeFile] || '';
+        updateDirtyUI();
+        updateLineNumbers();
+        updateStudioProjectHeader();
+
+        try {
+          const url = new URL(window.location);
+          url.searchParams.delete('view');
+          url.searchParams.set('project', currentProjectId);
+          window.history.replaceState({}, '', url);
+        } catch (e) {}
 
         currentPdfBase64 = data.pdf_base64 || '';
-        await renderPdfFromBase64(currentPdfBase64);
-        updateLineNumbers();
+        currentPdfHash = data.pdf_hash || '';
+        await renderPdfFromBase64(currentPdfBase64, false);
 
         setBackendConnectionState(true);
-        statusText.innerText = "Ready";
-      } catch (err) {
-        console.warn("Could not fetch live project (using embedded snapshot if available):", err);
-        setBackendConnectionState(false);
-        if (currentPdfBase64) {
-          statusText.innerText = "Offline Preview";
-        } else {
-          statusText.innerText = "Backend Offline";
+        if (statusText) statusText.innerText = "Ready";
+        const footer = document.getElementById('syncFooterStatus');
+        if (footer) {
+          footer.className = "text-emerald-400 flex items-center gap-1 font-sans whitespace-nowrap truncate";
+          footer.innerText = "Disk-Sync Active";
         }
+      } catch (err) {
+        console.warn("Could not fetch live project:", err);
+        setBackendConnectionState(false);
+        if (statusText) statusText.innerText = currentPdfBase64 ? "Offline Preview" : "Backend Offline";
       }
     }
 
@@ -1722,7 +1870,6 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
       const btn = document.getElementById('submitNewProjBtn');
       btn.disabled = true;
       btn.innerText = "Creating...";
-
       try {
         const res = await fetch(`${API_BASE}/api/projects/new`, {
           method: 'POST',
@@ -1730,11 +1877,13 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
           body: JSON.stringify({ name, template })
         });
         const data = await res.json();
-        
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
         await fetchProjectsList();
         closeNewProjectModal();
-        await switchToStudioView(data.id);
-        showToast("New Project Created!", data.name);
+        await switchProject(data.id, { forceReload: true });
+        switchToStudioView(data.id);
+        showToast("New Project Created!", data.name, false);
       } catch (err) {
         alert("Failed to create project: " + err.message);
       } finally {
@@ -1758,23 +1907,25 @@ window.pdfWorkerScriptSource = __INLINED_WORKER_SOURCE__;
 </html>
 """
 
-    rendered_html = html_template.replace("__API_BASE__", json.dumps(api_base_url))
-    rendered_html = rendered_html.replace("__CURRENT_PROJ_ID__", json.dumps(project_id))
-    rendered_html = rendered_html.replace("__PROJECTS_LIST__", json.dumps(projects))
-    rendered_html = rendered_html.replace("__PDF_BASE64__", json.dumps(pdf_base64))
-    rendered_html = rendered_html.replace("__MAIN_TEX__", json.dumps(tex_code))
-    rendered_html = rendered_html.replace("__REF_BIB__", json.dumps(bib_code))
+    rendered_html = html_template.replace("__API_BASE__", safe_js_json(api_base_url))
+    rendered_html = rendered_html.replace("__CURRENT_PROJ_ID__", safe_js_json(project_id))
+    rendered_html = rendered_html.replace("__PROJECTS_LIST__", safe_js_json(projects))
+    rendered_html = rendered_html.replace("__PDF_BASE64__", safe_js_json(pdf_base64))
+    rendered_html = rendered_html.replace("__PDF_HASH__", safe_js_json(pdf_hash))
+    rendered_html = rendered_html.replace("__PROJECT_FILES__", safe_js_json(file_names))
+    rendered_html = rendered_html.replace("__FILE_CONTENTS__", safe_js_json(file_contents))
+    rendered_html = rendered_html.replace("__FILE_HASHES__", safe_js_json(file_hashes))
     rendered_html = rendered_html.replace("__PDF_VIEWER_CSS__", pdf_css_content)
     rendered_html = rendered_html.replace("__PDF_JS_CORE__", pdf_js_content)
-    rendered_html = rendered_html.replace("__INLINED_WORKER_SOURCE__", json.dumps(pdf_worker_content))
+    rendered_html = rendered_html.replace("__INLINED_WORKER_SOURCE__", safe_js_json(pdf_worker_content))
     rendered_html = rendered_html.replace("Dynamic Workspaces", runtime_root_label)
     return rendered_html, project_id, p_dir, ws
+
 
 def build(project_id: str = None, output_path: Path = None, workspace_dir: Path = None):
     ws = workspace_dir or Path.cwd()
     rendered_html, project_id, p_dir, ws = render_studio_html(project_id=project_id, workspace_dir=ws)
 
-    # Register conversation -> project binding if writing into Antigravity brain directory
     conv_id = runtime_utils.extract_conversation_id(output_path)
     if conv_id:
         runtime_utils.register_conversation_project(conv_id, project_id, ws)
@@ -1782,7 +1933,7 @@ def build(project_id: str = None, output_path: Path = None, workspace_dir: Path 
     target_paths = []
     if output_path:
         target_paths.append(output_path)
-    
+
     # 1. Scripts dir internal fallback copy
     target_paths.append(SCRIPTS_DIR / "latex_studio.html")
 
@@ -1810,17 +1961,18 @@ def build(project_id: str = None, output_path: Path = None, workspace_dir: Path 
             f.write(rendered_html)
         print(f"Built HTML successfully to {tp} ({len(rendered_html)} bytes)")
 
-        # If writing to an Antigravity brain conversation directory, automatically create .metadata.json!
-        if "brain" in str(tp):
+        # Only register Antigravity artifact metadata when path is strictly inside brain/<uuid>/
+        if runtime_utils.extract_conversation_id(tp) is not None:
             meta_path = tp.parent / f"{tp.name}.metadata.json"
             meta_content = {
-                "summary": "Interactive LaTeX Studio Workspace (Real-time XeTeX Preview, Selectable Text Layer & Projects Dashboard)",
+                "summary": "Interactive LaTeX Studio Workspace (Real-time XeTeX Preview, Disk-Sync Protected & Multi-File Editor)",
                 "updatedAt": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
-                "userFacing": True
+                "userFacing": True,
             }
             with open(meta_path, "w", encoding="utf-8") as mf:
                 json.dump(meta_content, mf, indent=2)
             print(f"Registered Antigravity artifact metadata at {meta_path}")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

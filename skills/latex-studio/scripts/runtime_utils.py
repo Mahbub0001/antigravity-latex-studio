@@ -1,4 +1,5 @@
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -10,9 +11,10 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 _STATE_LOCK = threading.Lock()
+_TECTONIC_VERSION_CACHE: Optional[str] = None
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 PLUGIN_ROOT = SCRIPTS_DIR.parents[2]
@@ -22,6 +24,15 @@ RUNTIME_STATE_FILE = PLUGIN_ROOT / "runtime_state.json"
 # Predictable fixed ports (outside common Windows Hyper-V 7318-7417 exclusion range first)
 FIXED_API_PORTS = [17357, 17358, 17359, 27357, 27358, 37357, 47357, 8757, 9857, 7357]
 CANDIDATE_PORTS = FIXED_API_PORTS
+
+EDITABLE_EXTENSIONS = {".tex", ".bib", ".cls", ".sty", ".txt", ".md", ".bst", ".def", ".cfg"}
+IGNORED_DIR_NAMES = {".git", ".trash", "__pycache__", ".ipynb_checkpoints", "node_modules"}
+ZIP_EXCLUDED_EXTENSIONS = {
+    ".aux", ".log", ".out", ".xdv", ".fls", ".fdb_latexmk",
+    ".bbl", ".blg", ".toc", ".lof", ".lot", ".synctex", ".gz",
+    ".nav", ".snm", ".vrb", ".html", ".htm", ".pyc", ".tmp",
+}
+ZIP_EXCLUDED_FILES = {"metadata.json", "latex_studio.html", ".DS_Store", "Thumbs.db"}
 
 
 def find_tectonic_bin() -> str:
@@ -39,6 +50,165 @@ def find_tectonic_bin() -> str:
         if cand.exists():
             return str(cand)
     return "tectonic"
+
+
+def get_tectonic_version(tectonic_bin: Optional[str] = None) -> str:
+    global _TECTONIC_VERSION_CACHE
+    if _TECTONIC_VERSION_CACHE:
+        return _TECTONIC_VERSION_CACHE
+    exe = tectonic_bin or find_tectonic_bin()
+    try:
+        proc = subprocess.run(
+            [exe, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+        )
+        out = (proc.stdout or proc.stderr or "").strip().splitlines()
+        if proc.returncode == 0 and out:
+            ver = out[0].strip()
+            # Normalize e.g. "tectonic 0.15.0" -> "Tectonic 0.15.0"
+            if ver.lower().startswith("tectonic"):
+                ver = "Tectonic" + ver[len("tectonic"):]
+            _TECTONIC_VERSION_CACHE = ver
+            return ver
+    except Exception:
+        pass
+    _TECTONIC_VERSION_CACHE = "Tectonic XeTeX"
+    return _TECTONIC_VERSION_CACHE
+
+
+def compile_tex_with_tectonic(
+    tectonic_bin: str,
+    main_tex: Path,
+    p_dir: Path,
+    prefer_cached: bool = True,
+) -> Tuple[subprocess.CompletedProcess, float]:
+    """Compiles main_tex inside p_dir safely with UTF-8 decoding.
+    Tries offline-cached (-C) mode first for speed, and automatically retries
+    online if Tectonic reports missing cached resources/packages."""
+    t0 = time.time()
+    base_cmd = [tectonic_bin, str(main_tex), "--outdir", str(p_dir)]
+    run_kwargs = dict(
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=str(p_dir),
+    )
+
+    if prefer_cached:
+        proc = subprocess.run([tectonic_bin, "-C", str(main_tex), "--outdir", str(p_dir)], **run_kwargs)
+        if proc.returncode == 0:
+            return proc, round(time.time() - t0, 2)
+        combined = ((proc.stderr or "") + "\n" + (proc.stdout or "")).lower()
+        cache_miss_signals = (
+            "only-cached",
+            "only cached",
+            "not found in cache",
+            "cannot download",
+            "not cached",
+            "network access disabled",
+            "couldn't open",
+            "could not open",
+            "file `",
+            "unable to find",
+            "no such file",
+        )
+        # Only retry online when failure looks like a missing cached TeX package/font
+        if any(sig in combined for sig in cache_miss_signals):
+            proc = subprocess.run(base_cmd, **run_kwargs)
+        return proc, round(time.time() - t0, 2)
+
+    proc = subprocess.run(base_cmd, **run_kwargs)
+    return proc, round(time.time() - t0, 2)
+
+
+def compute_file_sha256(path: Path) -> str:
+    if not path or not path.exists() or not path.is_file():
+        return ""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def get_file_state(path: Path) -> Dict:
+    if not path or not path.exists() or not path.is_file():
+        return {"hash": "", "mtime": 0.0, "exists": False}
+    try:
+        st = path.stat()
+        return {
+            "hash": compute_file_sha256(path),
+            "mtime": st.st_mtime,
+            "size": st.st_size,
+            "exists": True,
+        }
+    except Exception:
+        return {"hash": "", "mtime": 0.0, "exists": False}
+
+
+def is_valid_project_id(project_id: str) -> bool:
+    if not project_id or project_id.startswith(".") or project_id in (".", ".."):
+        return False
+    if "/" in project_id or "\\" in project_id or "\x00" in project_id or ":" in project_id:
+        return False
+    if ".." in project_id:
+        return False
+    return True
+
+
+def resolve_safe_project_file(p_dir: Path, filename: str) -> Optional[Path]:
+    """Resolves a relative filename strictly inside p_dir and checks editable extension."""
+    if not filename or "\x00" in filename:
+        return None
+    norm = filename.replace("\\", "/").lstrip("/")
+    if not norm or norm.startswith(".."):
+        return None
+    try:
+        base = p_dir.resolve()
+        target = (base / norm).resolve()
+        # Ensure target is strictly inside p_dir
+        target.relative_to(base)
+    except Exception:
+        return None
+    if target.suffix.lower() not in EDITABLE_EXTENSIONS:
+        return None
+    if any(part in IGNORED_DIR_NAMES for part in target.relative_to(base).parts):
+        return None
+    return target
+
+
+def list_project_text_files(p_dir: Path) -> List[str]:
+    """Returns project editable text files in POSIX relative form, main.tex & references.bib first."""
+    if not p_dir or not p_dir.exists():
+        return ["main.tex", "references.bib"]
+    files: List[str] = []
+    base = p_dir.resolve()
+    for root, dirs, fnames in os.walk(base):
+        dirs[:] = [d for d in sorted(dirs) if d not in IGNORED_DIR_NAMES and not d.startswith(".")]
+        for fname in sorted(fnames):
+            if fname in ZIP_EXCLUDED_FILES:
+                continue
+            fp = Path(root) / fname
+            if fp.suffix.lower() in EDITABLE_EXTENSIONS:
+                rel = fp.relative_to(base).as_posix()
+                files.append(rel)
+
+    ordered: List[str] = []
+    for pinned in ("main.tex", "references.bib"):
+        if pinned in files:
+            ordered.append(pinned)
+            files.remove(pinned)
+    ordered.extend(files)
+    if "main.tex" not in ordered:
+        ordered.insert(0, "main.tex")
+    if "references.bib" not in ordered:
+        ordered.insert(1, "references.bib")
+    return ordered
 
 
 def get_downloads_folders() -> List[Path]:
@@ -217,6 +387,26 @@ def register_conversation_project(
     })
 
 
+def update_conversation_project_id(old_id: str, new_id: str) -> None:
+    if not old_id or not new_id or old_id == new_id:
+        return
+    state = load_runtime_state()
+    conv_map = state.get("conversation_projects", {})
+    changed = False
+    if isinstance(conv_map, dict):
+        for cid, entry in conv_map.items():
+            if isinstance(entry, dict) and str(entry.get("project_id", "")).lower() == old_id.lower():
+                entry["project_id"] = new_id
+                changed = True
+    updates: Dict = {}
+    if changed:
+        updates["conversation_projects"] = conv_map
+    if str(state.get("last_project_id", "")).lower() == old_id.lower():
+        updates["last_project_id"] = new_id
+    if updates:
+        save_runtime_state(updates)
+
+
 def get_conversation_project(conversation_id: Optional[str]) -> Optional[str]:
     if not conversation_id:
         return None
@@ -259,11 +449,14 @@ def register_workspace_dir(ws_dir: Optional[Path] = None) -> None:
         existing = []
 
     merged: List[str] = []
+    seen_norm = set()
     for item in candidates + existing:
         try:
             p = Path(item)
-            if p.exists() and str(p) not in merged:
-                merged.append(str(p))
+            key = str(p.resolve()).lower() if os.name == "nt" else str(p.resolve())
+            if p.exists() and not is_internal_plugin_dir(p) and key not in seen_norm:
+                seen_norm.add(key)
+                merged.append(str(p.resolve()))
         except Exception:
             continue
 
@@ -271,7 +464,7 @@ def register_workspace_dir(ws_dir: Optional[Path] = None) -> None:
 
 
 def _is_project_dir(d: Path, root: Path) -> bool:
-    if not d.is_dir() or d.name.startswith("."):
+    if not d.is_dir() or d.name.startswith(".") or d.name in IGNORED_DIR_NAMES:
         return False
     if root.name == "projects":
         return True
@@ -280,11 +473,16 @@ def _is_project_dir(d: Path, root: Path) -> bool:
 
 def get_search_roots(extra_dir: Optional[Path] = None) -> List[Path]:
     roots: List[Path] = []
+    seen_keys = set()
 
     def add_root(p: Path):
         try:
+            if not p.exists() or not p.is_dir():
+                return
             rp = p.resolve()
-            if rp.exists() and rp.is_dir() and rp not in roots:
+            key = str(rp).lower() if os.name == "nt" else str(rp)
+            if key not in seen_keys:
+                seen_keys.add(key)
                 roots.append(rp)
         except Exception:
             pass
@@ -306,29 +504,38 @@ def get_search_roots(extra_dir: Optional[Path] = None) -> List[Path]:
     for item in state.get("workspace_roots", []):
         add_root(Path(item))
 
-    DEFAULT_PROJECTS_ROOT.mkdir(parents=True, exist_ok=True)
-    add_root(DEFAULT_PROJECTS_ROOT)
+    if DEFAULT_PROJECTS_ROOT.exists():
+        add_root(DEFAULT_PROJECTS_ROOT)
     return roots
 
 
-def get_default_creation_root(extra_dir: Optional[Path] = None) -> Path:
+def get_default_creation_root(extra_dir: Optional[Path] = None, create: bool = True) -> Path:
+    # 1. Explicit workspace_dir passed by caller takes HIGHEST priority
+    if extra_dir:
+        extra_path = Path(extra_dir)
+        if not is_internal_plugin_dir(extra_path):
+            p = extra_path if extra_path.name == "projects" else (extra_path / "projects")
+            if create:
+                p.mkdir(parents=True, exist_ok=True)
+            return p
+
+    # 2. Explicit environment override
     env_dir = os.environ.get("LATEX_STUDIO_PROJECTS_DIR")
     if env_dir:
         p = Path(env_dir)
-        p.mkdir(parents=True, exist_ok=True)
+        if create:
+            p.mkdir(parents=True, exist_ok=True)
         return p
 
-    if extra_dir and not is_internal_plugin_dir(extra_dir):
-        p = extra_dir if extra_dir.name == "projects" else (extra_dir / "projects")
-        p.mkdir(parents=True, exist_ok=True)
-        return p
-
+    # 3. Current working directory (only if outside plugin dir)
     cwd = Path.cwd()
     if not is_internal_plugin_dir(cwd):
         p = cwd / "projects"
-        p.mkdir(parents=True, exist_ok=True)
+        if create:
+            p.mkdir(parents=True, exist_ok=True)
         return p
 
+    # 4. Most recently registered workspace root
     state = load_runtime_state()
     for item in state.get("workspace_roots", []):
         cand = Path(item)
@@ -337,15 +544,26 @@ def get_default_creation_root(extra_dir: Optional[Path] = None) -> Path:
         if cand.exists() and (cand / "projects").exists():
             return cand / "projects"
 
-    DEFAULT_PROJECTS_ROOT.mkdir(parents=True, exist_ok=True)
+    if create:
+        DEFAULT_PROJECTS_ROOT.mkdir(parents=True, exist_ok=True)
     return DEFAULT_PROJECTS_ROOT
 
 
 def find_project_dir(project_id: str, extra_dir: Optional[Path] = None) -> Optional[Path]:
+    if not is_valid_project_id(project_id):
+        return None
+    target_lower = project_id.lower()
     for root in get_search_roots(extra_dir=extra_dir):
         cand = root / project_id
         if _is_project_dir(cand, root):
             return cand
+        if os.name == "nt":
+            try:
+                for item in root.iterdir():
+                    if item.name.lower() == target_lower and _is_project_dir(item, root):
+                        return item
+            except Exception:
+                continue
     return None
 
 
@@ -355,8 +573,9 @@ def list_all_project_dirs(extra_dir: Optional[Path] = None) -> List[Path]:
     for root in get_search_roots(extra_dir=extra_dir):
         try:
             for item in root.iterdir():
-                if _is_project_dir(item, root) and item.name not in seen_ids:
-                    seen_ids.add(item.name)
+                key = item.name.lower() if os.name == "nt" else item.name
+                if _is_project_dir(item, root) and key not in seen_ids:
+                    seen_ids.add(key)
                     found.append(item)
         except Exception:
             continue

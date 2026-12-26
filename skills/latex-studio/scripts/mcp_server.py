@@ -42,28 +42,33 @@ def list_latex_projects(workspace_dir: str = "") -> str:
         runtime_utils.register_workspace_dir(Path(workspace_dir))
     res = server.list_projects()
     projects = res.get("projects", [])
-    lines = [f"- {p['id']}: {p['name']} (PDF compiled: {p['has_pdf']}, Pages: {p['page_count']})" for p in projects]
+    lines = [
+        f"- {p['id']}: {p['name']} (workspace: {p.get('workspace', '')}, PDF compiled: {p['has_pdf']}, Pages: {p['page_count']})"
+        for p in projects
+    ]
     return f"Downloads Folder: {res.get('downloads_dir')}\nProjects:\n" + ("\n".join(lines) if lines else "None")
 
 
 @mcp.tool()
 def create_latex_project(name: str, template: str = "ieee", workspace_dir: str = "") -> str:
-    """Creates a new LaTeX project from template ('ieee', 'report', or 'blank')."""
+    """Creates a new LaTeX project from template ('ieee', 'report', or 'blank') inside workspace_dir/projects/."""
     if workspace_dir:
         runtime_utils.register_workspace_dir(Path(workspace_dir))
-    req = server.CreateProjectRequest(name=name, template=template)
+    req = server.CreateProjectRequest(name=name, template=template, workspace_dir=workspace_dir)
     res = server.create_project(req)
     return f"Project created successfully: {res['id']} using '{template}' template at {res.get('path')}."
 
 
 @mcp.tool()
-def compile_latex_project(project_id: str, code: str, filename: str = "main.tex") -> str:
+def compile_latex_project(project_id: str, code: str, filename: str = "main.tex", force: bool = True) -> str:
     """Compiles LaTeX code for a project using Tectonic XeTeX engine and returns status and page count."""
-    req = server.CompileRequest(project_id=project_id, code=code, filename=filename)
+    req = server.CompileRequest(project_id=project_id, code=code, filename=filename, force=force)
     res = server.compile_project(req)
-    if res.get("success"):
+    if isinstance(res, dict) and res.get("success"):
         return f"Compiled successfully in {res.get('compile_time')}s. Page count: {res.get('page_count')}."
-    return f"Compilation failed in {res.get('compile_time')}s:\n{res.get('error')}"
+    err = res.get("error") if isinstance(res, dict) else str(res)
+    ct = res.get("compile_time", 0) if isinstance(res, dict) else 0
+    return f"Compilation failed in {ct}s:\n{err}"
 
 
 @mcp.tool()
