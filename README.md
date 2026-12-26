@@ -38,6 +38,7 @@ Most local LaTeX workflows require installing gigabytes of TeX Live/MiKTeX, jugg
 
 ## Features
 
+- **Dual Dark / Light Theme & Accessible Studio UI** — Switch instantly between **Slate Graphite Dark** and **Paper Warmth Light** themes (zero-flash, persisted safely with `prefers-color-scheme` fallback). Redesigned with Academic TeX Teal visual hierarchy, WCAG AA+ contrast, drafting dot-grid PDF desk, full keyboard focus rings, ARIA labels, modal focus trapping, and `prefers-reduced-motion` support.
 - **Overleaf-Style Inverse Search (PDF → Code)** — Double-click any word or line in the PDF preview to jump straight to the matching file tab and line with a pulsing highlight. Uses **Tectonic `--synctex`** plus a context-weighted offline text matcher (handles `\input{...}` multi-file projects, `\allowbreak`, ligatures, comments, and duplicate words).
 - **Disk-Sync & Conflict Protection** — Automatically polls file SHA-256 hashes every 3 seconds and on tab focus (race-guarded across project switches). Clean tabs auto-reload external AI edits instantly; dirty tabs with unsaved edits pause auto-compile and show a **Conflict Banner** (`Load Disk Version` / `Overwrite Disk`) backed by `HTTP 409`.
 - **Sandbox-Safe Inlined PDF.js Viewer** — Inlines `pdf.worker.min.js` directly into `globalThis.pdfjsWorker` with **zero `blob:` URLs**, so previews render reliably inside Antigravity's sandboxed iframe, `file://`, and offline browsers with full text selection and copying.

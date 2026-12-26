@@ -15,7 +15,8 @@ A full-fledged, local, AI-assisted LaTeX engineering environment inspired by Ope
 4. **Dedicated Projects Dashboard**: Overleaf-grade dashboard to manage, rename (including Windows case-only renames), duplicate (excluding HTML/`.trash`/SyncTeX files), delete, and download projects with workspace-scoped creation (`workspace_dir`).
 5. **Instant XeTeX Compilation**: Powered by standalone Tectonic XeTeX engine (UTF-8 safe, `--synctex` enabled, preserves CRLF/LF line endings, tries offline cache `-C` first and auto-retries online on cache miss).
 6. **Clean Overleaf ZIP Export**: Automatically excludes `latex_studio.html`, `*.html`, `metadata.json`, `*.synctex*`, `.trash`, `.git`, and temporary build artifacts.
-7. **Side Panel Integration**: Seamlessly displays directly inside Antigravity's auxiliary side panel and standalone browser artifacts.
+7. **Adaptive Dark / Light Theme & Accessible UI**: Zero-flash Dark (Slate Graphite + Academic TeX Teal) and Light (Paper Warmth) theme toggle synced across the studio and dashboard, saved safely in `localStorage` with `prefers-color-scheme` fallback. Built with WCAG AA+ contrast, full keyboard navigation, visible focus rings, `aria-label` / `role="dialog"` / `role="tablist"` semantics, modal focus trapping, and `prefers-reduced-motion` support.
+8. **Side Panel Integration**: Seamlessly displays directly inside Antigravity's auxiliary side panel and standalone browser artifacts.
 
 ## Mandatory Side Panel Display Instructions
 

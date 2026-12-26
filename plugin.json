@@ -1,8 +1,8 @@
 {
   "name": "latex-studio",
   "displayName": "LaTeX Studio (Overleaf & Prism Companion)",
-  "version": "1.0.0",
-  "description": "AI-assisted LaTeX editor, real-time Tectonic XeTeX compilation, live A4 PDF preview, and clean Overleaf-ready ZIP export.",
+  "version": "1.1.0",
+  "description": "AI-assisted LaTeX editor with Dark/Light themes, WCAG AA+ accessible UI, real-time Tectonic XeTeX compilation, live A4 PDF preview, and clean Overleaf-ready ZIP export.",
   "author": {
     "name": "Mahbub Ul Alam Bhuiyan (Mahbub0001)",
     "url": "https://github.com/Mahbub0001"

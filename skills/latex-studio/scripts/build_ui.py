@@ -110,12 +110,27 @@ def render_studio_html(project_id: str = None, workspace_dir: Path = None, api_b
         return json.dumps(obj).replace("</", "<\\/")
 
     html_template = """<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>LaTeX Studio | Overleaf &amp; XeTeX Interactive Studio</title>
-  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+
+  <!-- Zero-flash theme initialization (safe inside sandboxed null-origin iframes) -->
+  <script>
+    (function () {
+      var theme = 'dark';
+      try {
+        var saved = window.localStorage.getItem('latexStudioTheme');
+        if (saved === 'light' || saved === 'dark') {
+          theme = saved;
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          theme = 'light';
+        }
+      } catch (e) {}
+      document.documentElement.setAttribute('data-theme', theme);
+    })();
+  </script>
 
   <!-- PDF.js Inlined Viewer CSS & Core Library for Guaranteed Offline & Webview Support -->
   <style>
@@ -134,31 +149,1504 @@ __PDF_JS_CORE__
   </script>
 
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap');
+    @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
-    * { box-sizing: border-box; }
-    body {
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    /* =====================================================================
+       DESIGN TOKENS — WCAG AA/AAA Verified Dual Theme (Dark & Light)
+       Brand: Academic TeX Teal (Overleaf heritage + modern IDE clarity)
+       ===================================================================== */
+    :root,
+    [data-theme="dark"] {
+      color-scheme: dark;
+      --font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: 'JetBrains Mono', 'Fira Code', Consolas, "Courier New", monospace;
+
+      /* Surfaces */
+      --bg-app: #0d1117;
+      --bg-surface: #131820;
+      --bg-surface-alt: #10151c;
+      --bg-elevated: #1c2430;
+      --bg-elevated-hover: #253040;
+      --bg-gutter: #0f141b;
+      --bg-input: #0e1319;
+      --bg-pdf-canvas: #161c24;
+      --bg-pdf-dot: rgba(255, 255, 255, 0.045);
+      --bg-overlay: rgba(6, 10, 15, 0.72);
+      --bg-toast: rgba(20, 26, 35, 0.96);
+
+      /* Borders */
+      --border-subtle: #222a36;
+      --border-strong: #334155;
+      --border-divider: rgba(148, 163, 184, 0.16);
+
+      /* Text (all verified >= 4.5:1 on their target surfaces) */
+      --text-primary: #edf2f7;
+      --text-secondary: #a8b5c6;
+      --text-muted: #8694a8;
+      --text-inverse: #042f2e;
+
+      /* Brand CTA (Academic TeX Teal — high contrast in Dark mode) */
+      --brand-solid: #14b8a6;
+      --brand-solid-hover: #2dd4bf;
+      --brand-on-solid: #042f2e;
+      --brand-text: #2dd4bf;
+      --brand-soft: rgba(45, 212, 191, 0.12);
+      --brand-border: rgba(45, 212, 191, 0.30);
+
+      /* Semantic Status */
+      --info-text: #60a5fa;
+      --info-soft: rgba(96, 165, 250, 0.12);
+      --info-border: rgba(96, 165, 250, 0.30);
+
+      --success-text: #34d399;
+      --success-soft: rgba(52, 211, 153, 0.12);
+      --success-border: rgba(52, 211, 153, 0.28);
+
+      --warning-text: #fbbf24;
+      --warning-bg: rgba(120, 53, 15, 0.38);
+      --warning-soft: rgba(251, 191, 36, 0.12);
+      --warning-border: rgba(251, 191, 36, 0.38);
+      --warning-solid: #d97706;
+      --warning-solid-hover: #b45309;
+
+      --danger-text: #f87171;
+      --danger-bg: rgba(127, 29, 29, 0.34);
+      --danger-soft: rgba(248, 113, 113, 0.12);
+      --danger-border: rgba(248, 113, 113, 0.34);
+      --danger-solid: #dc2626;
+      --danger-solid-hover: #b91c1c;
+
+      /* Focus & Selection */
+      --focus-ring: #2dd4bf;
+      --selection-bg: rgba(45, 212, 191, 0.26);
+      --pdf-selection: rgba(20, 184, 166, 0.32);
+
+      /* Inverse-search highlight */
+      --hl-band: rgba(251, 191, 36, 0.20);
+      --hl-band-peak: rgba(251, 191, 36, 0.34);
+      --hl-word: rgba(250, 204, 21, 0.50);
+      --hl-word-peak: rgba(250, 204, 21, 0.70);
+      --hl-bar: #fbbf24;
+
+      /* Scrollbars & Elevation */
+      --scroll-track: #0f141b;
+      --scroll-thumb: #2b3646;
+      --scroll-thumb-hover: #3e4d63;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
+      --shadow-md: 0 8px 24px -4px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);
+      --shadow-lg: 0 20px 50px -12px rgba(0, 0, 0, 0.65), 0 4px 14px rgba(0, 0, 0, 0.35);
+      --shadow-sheet: 0 12px 36px -6px rgba(0, 0, 0, 0.58), 0 4px 12px -2px rgba(0, 0, 0, 0.34), 0 0 0 1px rgba(255, 255, 255, 0.04);
+
+      /* Logo mark */
+      --logo-bg: linear-gradient(135deg, #0f766e 0%, #14b8a6 100%);
+      --logo-shadow: 0 2px 10px rgba(20, 184, 166, 0.30);
+
+      /* Row hover */
+      --row-hover: rgba(37, 48, 64, 0.52);
+      --table-head: #10151c;
     }
-    .code-font {
-      font-family: 'Fira Code', Consolas, "Courier New", monospace;
+
+    [data-theme="light"] {
+      color-scheme: light;
+
+      /* Surfaces (Paper Warmth — calm academic desk) */
+      --bg-app: #f3f5f8;
+      --bg-surface: #ffffff;
+      --bg-surface-alt: #f8fafc;
+      --bg-elevated: #f1f5f9;
+      --bg-elevated-hover: #e5ebf1;
+      --bg-gutter: #f8fafc;
+      --bg-input: #ffffff;
+      --bg-pdf-canvas: #e6ebf1;
+      --bg-pdf-dot: rgba(15, 23, 42, 0.075);
+      --bg-overlay: rgba(15, 23, 42, 0.42);
+      --bg-toast: rgba(255, 255, 255, 0.98);
+
+      /* Borders */
+      --border-subtle: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --border-divider: rgba(15, 23, 42, 0.12);
+
+      /* Text (all verified >= 4.5:1) */
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #526072;
+      --text-inverse: #ffffff;
+
+      /* Brand CTA (Academic TeX Teal — white on #0f766e = 5.47:1 AA, hover #115e59 = 7.58:1 AAA) */
+      --brand-solid: #0f766e;
+      --brand-solid-hover: #115e59;
+      --brand-on-solid: #ffffff;
+      --brand-text: #0f766e;
+      --brand-soft: rgba(15, 118, 110, 0.09);
+      --brand-border: rgba(15, 118, 110, 0.28);
+
+      /* Semantic Status */
+      --info-text: #1d4ed8;
+      --info-soft: rgba(37, 99, 235, 0.09);
+      --info-border: rgba(37, 99, 235, 0.26);
+
+      --success-text: #047857;
+      --success-soft: rgba(4, 120, 87, 0.09);
+      --success-border: rgba(4, 120, 87, 0.26);
+
+      --warning-text: #92400e;
+      --warning-bg: #fffbeb;
+      --warning-soft: rgba(180, 83, 9, 0.10);
+      --warning-border: rgba(217, 119, 6, 0.36);
+      --warning-solid: #b45309;
+      --warning-solid-hover: #92400e;
+
+      --danger-text: #b91c1c;
+      --danger-bg: #fef2f2;
+      --danger-soft: rgba(185, 28, 28, 0.08);
+      --danger-border: rgba(220, 38, 38, 0.28);
+      --danger-solid: #dc2626;
+      --danger-solid-hover: #b91c1c;
+
+      /* Focus & Selection */
+      --focus-ring: #0f766e;
+      --selection-bg: rgba(15, 118, 110, 0.18);
+      --pdf-selection: rgba(15, 118, 110, 0.24);
+
+      /* Inverse-search highlight */
+      --hl-band: rgba(245, 158, 11, 0.18);
+      --hl-band-peak: rgba(245, 158, 11, 0.30);
+      --hl-word: rgba(245, 158, 11, 0.42);
+      --hl-word-peak: rgba(245, 158, 11, 0.62);
+      --hl-bar: #d97706;
+
+      /* Scrollbars & Elevation */
+      --scroll-track: #f1f5f9;
+      --scroll-thumb: #cbd5e1;
+      --scroll-thumb-hover: #94a3b8;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+      --shadow-md: 0 8px 24px -6px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+      --shadow-lg: 0 20px 50px -12px rgba(15, 23, 42, 0.22), 0 4px 12px rgba(15, 23, 42, 0.08);
+      --shadow-sheet: 0 8px 24px -6px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.06);
+
+      /* Logo mark */
+      --logo-bg: linear-gradient(135deg, #0f766e 0%, #0d9488 100%);
+      --logo-shadow: 0 2px 8px rgba(15, 118, 110, 0.24);
+
+      /* Row hover */
+      --row-hover: #f8fafc;
+      --table-head: #f8fafc;
     }
-    .viewer-bg { background-color: #202124; }
-    .a4-sheet-shadow {
-      box-shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.5), 0 4px 12px -2px rgba(0, 0, 0, 0.3);
+
+    /* =====================================================================
+       BASE & RESET
+       ===================================================================== */
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      background-color: var(--bg-app);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      user-select: none;
     }
-    ::-webkit-scrollbar { width: 7px; height: 7px; }
-    ::-webkit-scrollbar-track { background: #14141d; }
-    ::-webkit-scrollbar-thumb { background: #313244; border-radius: 4px; }
-    ::-webkit-scrollbar-thumb:hover { background: #45475a; }
+
+    .hidden { display: none !important; }
+    .flex { display: flex !important; }
+    .select-text { user-select: text; -webkit-user-select: text; }
+    .select-none { user-select: none; -webkit-user-select: none; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    .code-font { font-family: var(--font-mono); }
+
+    /* Focus visibility (WCAG 2.4.7 / 2.4.11) */
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible,
+    a:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+    textarea#latexCode:focus-visible {
+      outline: none;
+      box-shadow: inset 0 0 0 1px var(--brand-border);
+    }
+
+    /* Scrollbars */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: var(--scroll-track); }
+    ::-webkit-scrollbar-thumb {
+      background: var(--scroll-thumb);
+      border-radius: 999px;
+      border: 2px solid var(--scroll-track);
+    }
+    ::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover); }
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
     input[type=number]::-webkit-inner-spin-button,
     input[type=number]::-webkit-outer-spin-button {
       -webkit-appearance: none;
       margin: 0;
     }
     input[type=number] { -moz-appearance: textfield; }
+
+    /* =====================================================================
+       LAYOUT CONTAINERS
+       ===================================================================== */
+    .ls-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      width: 100%;
+      overflow: hidden;
+      background-color: var(--bg-app);
+    }
+    .ls-view {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+      position: relative;
+      background-color: var(--bg-app);
+    }
+
+    /* =====================================================================
+       HEADERS & TOOLBARS
+       ===================================================================== */
+    .ls-header {
+      min-height: 48px;
+      background-color: var(--bg-surface);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 6px 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+      z-index: 20;
+      box-shadow: var(--shadow-sm);
+    }
+    .ls-studio-header {
+      min-height: 46px;
+      padding: 6px 10px;
+      gap: 6px;
+    }
+    .ls-header-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+    .ls-divider {
+      width: 1px;
+      height: 18px;
+      background-color: var(--border-divider);
+      margin: 0 2px;
+      flex-shrink: 0;
+    }
+
+    /* Brand Mark */
+    .ls-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .ls-logo {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: var(--logo-bg);
+      box-shadow: var(--logo-shadow);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+      flex-shrink: 0;
+    }
+    .ls-brand-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-primary);
+      letter-spacing: -0.015em;
+    }
+    .ls-brand-badge {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--brand-text);
+      background-color: var(--brand-soft);
+      border: 1px solid var(--brand-border);
+      border-radius: 999px;
+      padding: 1px 7px;
+      white-space: nowrap;
+    }
+    .ls-brand-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      line-height: 1.2;
+    }
+
+    /* =====================================================================
+       BUTTONS & CONTROLS
+       ===================================================================== */
+    .ls-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 7px;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+      border: 1px solid transparent;
+      background-color: transparent;
+      color: var(--text-secondary);
+      transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 80ms ease;
+    }
+    .ls-btn:hover:not(:disabled) {
+      background-color: var(--bg-elevated-hover);
+      color: var(--text-primary);
+    }
+    .ls-btn:active:not(:disabled) {
+      transform: scale(0.97);
+    }
+    .ls-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .ls-btn-surface {
+      background-color: var(--bg-elevated);
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
+    .ls-btn-surface:hover:not(:disabled) {
+      background-color: var(--bg-elevated-hover);
+      border-color: var(--text-muted);
+    }
+    .ls-btn-ghost {
+      border-color: var(--border-subtle);
+      color: var(--text-secondary);
+    }
+    .ls-btn-ghost:hover:not(:disabled) {
+      background-color: var(--bg-elevated);
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
+    .ls-btn-primary {
+      background-color: var(--brand-solid);
+      border-color: transparent;
+      color: var(--brand-on-solid);
+      font-weight: 600;
+      box-shadow: var(--shadow-sm);
+      padding: 0 12px;
+    }
+    .ls-btn-primary:hover:not(:disabled) {
+      background-color: var(--brand-solid-hover);
+      color: var(--brand-on-solid);
+    }
+    .ls-btn-soft-brand {
+      background-color: var(--brand-soft);
+      border-color: var(--brand-border);
+      color: var(--brand-text);
+      font-weight: 600;
+    }
+    .ls-btn-soft-brand:hover:not(:disabled) {
+      background-color: var(--brand-solid);
+      border-color: transparent;
+      color: var(--brand-on-solid);
+    }
+    .ls-btn-danger {
+      background-color: var(--danger-solid);
+      border-color: transparent;
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .ls-btn-danger:hover:not(:disabled) {
+      background-color: var(--danger-solid-hover);
+      color: #ffffff;
+    }
+    .ls-btn-icon {
+      width: 30px;
+      padding: 0;
+    }
+    .ls-btn-icon-sm {
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      border-radius: 6px;
+    }
+    .ls-btn-sm {
+      height: 26px;
+      padding: 0 8px;
+      font-size: 11.5px;
+      border-radius: 6px;
+    }
+    .ls-btn-lg {
+      height: 34px;
+      padding: 0 14px;
+      font-size: 12.5px;
+      border-radius: 8px;
+    }
+
+    /* Segmented button group (PDF | ZIP) */
+    .ls-segmented {
+      display: inline-flex;
+      align-items: center;
+      height: 30px;
+      background-color: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .ls-segmented > button {
+      height: 100%;
+      border: none;
+      border-radius: 0;
+      padding: 0 9px;
+      background: transparent;
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+    .ls-segmented > button:hover {
+      background-color: var(--bg-elevated-hover);
+      color: var(--brand-text);
+    }
+    .ls-segmented > button + button {
+      border-left: 1px solid var(--border-strong);
+    }
+
+    .ls-kbd {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 5px;
+      border-radius: 4px;
+      background-color: rgba(255, 255, 255, 0.22);
+      color: inherit;
+      opacity: 0.96;
+      letter-spacing: -0.01em;
+    }
+    [data-theme="dark"] .ls-btn-primary .ls-kbd {
+      background-color: rgba(4, 47, 46, 0.18);
+      color: #042f2e;
+    }
+
+    /* Theme Toggle Icon Switching */
+    .ls-theme-btn .icon-sun { display: none; }
+    .ls-theme-btn .icon-moon { display: block; }
+    [data-theme="dark"] .ls-theme-btn .icon-sun { display: block; }
+    [data-theme="dark"] .ls-theme-btn .icon-moon { display: none; }
+
+    /* =====================================================================
+       STATUS CHIPS & DOTS
+       ===================================================================== */
+    .ls-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 500;
+      white-space: nowrap;
+      flex-shrink: 0;
+      border: 1px solid var(--success-border);
+      background-color: var(--success-soft);
+      color: var(--success-text);
+    }
+    .ls-status-info {
+      border-color: var(--info-border);
+      background-color: var(--info-soft);
+      color: var(--info-text);
+    }
+    .ls-status-warning {
+      border-color: var(--warning-border);
+      background-color: var(--warning-soft);
+      color: var(--warning-text);
+    }
+    .ls-status-danger {
+      border-color: var(--danger-border);
+      background-color: var(--danger-soft);
+      color: var(--danger-text);
+    }
+    .ls-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background-color: currentColor;
+      flex-shrink: 0;
+    }
+    .ls-dot-success { background-color: var(--success-text); }
+    .ls-dot-warning { background-color: var(--warning-text); }
+    .ls-dot-info { background-color: var(--info-text); }
+    .ls-dot-danger { background-color: var(--danger-text); }
+    .ls-dot-muted { background-color: var(--text-muted); }
+
+    @keyframes lsPulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+    .ls-pulse { animation: lsPulse 1.4s ease-in-out infinite; }
+
+    /* Live Compile Toggle */
+    .ls-live-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 9px;
+      border-radius: 7px;
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      font-weight: 500;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+      border: 1px solid var(--brand-border);
+      background-color: var(--brand-soft);
+      color: var(--brand-text);
+      transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+    .ls-live-toggle:hover {
+      background-color: var(--bg-elevated-hover);
+    }
+    .ls-live-toggle.is-off {
+      border-color: var(--border-strong);
+      background-color: var(--bg-elevated);
+      color: var(--text-muted);
+    }
+
+    /* =====================================================================
+       PROJECT SWITCHER PILL & DROPDOWN
+       ===================================================================== */
+    .ls-switcher {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      height: 30px;
+      background-color: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      padding: 0 3px 0 8px;
+      gap: 2px;
+      min-width: 0;
+      max-width: 260px;
+      transition: border-color 140ms ease;
+    }
+    .ls-switcher:hover {
+      border-color: var(--text-muted);
+    }
+    .ls-switcher-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 2px 2px;
+      min-width: 0;
+      height: 24px;
+      border-radius: 4px;
+    }
+    .ls-switcher-trigger:hover { color: var(--brand-text); }
+    .ls-switcher-title {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 170px;
+    }
+    .ls-switcher-menu {
+      position: absolute;
+      left: 0;
+      top: calc(100% + 6px);
+      width: 290px;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      box-shadow: var(--shadow-lg);
+      z-index: 60;
+      overflow: hidden;
+      animation: lsPopIn 120ms ease-out;
+    }
+    .ls-switcher-head {
+      padding: 8px 12px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--border-subtle);
+      background-color: var(--bg-surface-alt);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .ls-switcher-link {
+      border: none;
+      background: transparent;
+      color: var(--brand-text);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: none;
+      letter-spacing: 0;
+      cursor: pointer;
+      padding: 2px 4px;
+      border-radius: 4px;
+    }
+    .ls-switcher-link:hover { text-decoration: underline; }
+    .ls-switcher-list {
+      max-height: 260px;
+      overflow-y: auto;
+    }
+    .ls-switcher-item {
+      width: 100%;
+      text-align: left;
+      padding: 9px 12px;
+      border: none;
+      border-bottom: 1px solid var(--border-subtle);
+      background: transparent;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+      transition: background-color 120ms ease;
+    }
+    .ls-switcher-item:last-child { border-bottom: none; }
+    .ls-switcher-item:hover { background-color: var(--bg-elevated); }
+    .ls-switcher-item.is-active {
+      background-color: var(--brand-soft);
+      box-shadow: inset 3px 0 0 var(--brand-solid);
+    }
+    .ls-switcher-item-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ls-switcher-item.is-active .ls-switcher-item-name {
+      color: var(--brand-text);
+    }
+    .ls-switcher-item-meta {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      margin-top: 1px;
+    }
+    .ls-page-pill {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 500;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background-color: var(--bg-elevated);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-subtle);
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+    .ls-file-pill {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-secondary);
+      background-color: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      padding: 4px 8px;
+      max-width: 155px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* =====================================================================
+       DASHBOARD VIEW
+       ===================================================================== */
+    .ls-dash-search-wrap {
+      flex: 1;
+      min-width: 160px;
+      max-width: 400px;
+      position: relative;
+    }
+    .ls-dash-search-icon {
+      position: absolute;
+      left: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+    .ls-input {
+      width: 100%;
+      height: 34px;
+      background-color: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 0 12px;
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      color: var(--text-primary);
+      transition: border-color 140ms ease, box-shadow 140ms ease;
+    }
+    .ls-input::placeholder { color: var(--text-muted); }
+    .ls-input:hover { border-color: var(--text-muted); }
+    .ls-input:focus {
+      outline: none;
+      border-color: var(--brand-solid);
+      box-shadow: 0 0 0 3px var(--brand-soft);
+    }
+    .ls-search-input {
+      height: 32px;
+      padding-left: 32px;
+      font-size: 12px;
+    }
+    .ls-select {
+      appearance: none;
+      background-image: linear-gradient(45deg, transparent 50%, var(--text-muted) 50%), linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
+      background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%;
+      background-size: 5px 5px, 5px 5px;
+      background-repeat: no-repeat;
+      padding-right: 32px;
+      cursor: pointer;
+    }
+
+    .ls-dash-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 28px 20px;
+    }
+    .ls-dash-inner {
+      max-width: 1080px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .ls-dash-hero {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .ls-dash-title {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .ls-count-badge {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background-color: var(--bg-elevated);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-strong);
+      font-variant-numeric: tabular-nums;
+    }
+    .ls-dash-subtitle {
+      margin: 4px 0 0 0;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .ls-dash-root-code {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--brand-text);
+      background-color: var(--brand-soft);
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+    .ls-backend-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+    }
+
+    /* Table Card */
+    .ls-card {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      overflow-x: auto;
+      box-shadow: var(--shadow-md);
+    }
+    .ls-table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      font-size: 12.5px;
+      min-width: 600px;
+    }
+    .ls-table thead tr {
+      background-color: var(--table-head);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .ls-table th {
+      padding: 11px 16px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+    .ls-table td {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border-subtle);
+      vertical-align: middle;
+    }
+    .ls-table tbody tr:last-child td { border-bottom: none; }
+    .ls-table tbody tr {
+      transition: background-color 120ms ease;
+    }
+    .ls-table tbody tr:hover {
+      background-color: var(--row-hover);
+    }
+    .ls-proj-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      background-color: var(--brand-soft);
+      color: var(--brand-text);
+      border: 1px solid var(--brand-border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .ls-proj-name-btn {
+      border: none;
+      background: transparent;
+      padding: 0;
+      text-align: left;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-primary);
+      cursor: pointer;
+      display: block;
+      max-width: 300px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      border-radius: 3px;
+    }
+    .ls-proj-name-btn:hover {
+      color: var(--brand-text);
+      text-decoration: underline;
+    }
+    .ls-proj-path {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      max-width: 300px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      margin-top: 2px;
+    }
+    .ls-class-badge {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background-color: var(--bg-elevated);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-subtle);
+      display: inline-block;
+    }
+    .ls-state-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      padding: 3px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .ls-state-pill.compiled {
+      color: var(--success-text);
+      background-color: var(--success-soft);
+      border: 1px solid var(--success-border);
+    }
+    .ls-state-pill.pending {
+      color: var(--warning-text);
+      background-color: var(--warning-soft);
+      border: 1px solid var(--warning-border);
+    }
+    .ls-action-row {
+      display: inline-flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 3px;
+    }
+    .ls-row-icon-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background-color 120ms ease, color 120ms ease;
+    }
+    .ls-row-icon-btn:hover {
+      background-color: var(--bg-elevated-hover);
+      color: var(--text-primary);
+    }
+    .ls-row-icon-btn.hover-danger:hover {
+      background-color: var(--danger-soft);
+      color: var(--danger-text);
+    }
+    .ls-row-icon-btn.hover-brand:hover {
+      background-color: var(--brand-soft);
+      color: var(--brand-text);
+    }
+
+    /* Empty State */
+    .ls-empty {
+      padding: 56px 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 10px;
+    }
+    .ls-empty-icon {
+      width: 48px;
+      height: 48px;
+      border-radius: 12px;
+      background-color: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .ls-empty-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+    .ls-empty-sub {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      max-width: 340px;
+    }
+
+    /* =====================================================================
+       SPLIT STUDIO WORKSPACE
+       ===================================================================== */
+    .ls-split {
+      flex: 1;
+      display: flex;
+      overflow: hidden;
+      min-height: 0;
+    }
+    .ls-editor-pane {
+      width: 46%;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background-color: var(--bg-surface);
+      border-right: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+    }
+    .ls-pdf-pane {
+      width: 54%;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background-color: var(--bg-pdf-canvas);
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* Sub-toolbars (Tabs bar & PDF toolbar) */
+    .ls-subbar {
+      min-height: 38px;
+      background-color: var(--bg-surface-alt);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .ls-tabs-scroll {
+      display: flex;
+      align-items: flex-end;
+      gap: 2px;
+      overflow-x: auto;
+      min-width: 0;
+      flex: 1;
+      height: 100%;
+      padding-top: 5px;
+    }
+    .ls-tab {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 12px;
+      border: 1px solid transparent;
+      border-bottom: none;
+      border-radius: 7px 7px 0 0;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 500;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+      transition: color 130ms ease, background-color 130ms ease;
+    }
+    .ls-tab:hover {
+      color: var(--text-primary);
+      background-color: var(--bg-elevated);
+    }
+    .ls-tab.is-active {
+      color: var(--brand-text);
+      background-color: var(--bg-surface);
+      border-color: var(--border-subtle);
+      font-weight: 600;
+      box-shadow: inset 0 2px 0 var(--brand-solid);
+    }
+    .ls-tab.is-active::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -1px;
+      height: 2px;
+      background-color: var(--bg-surface);
+    }
+    .ls-engine-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--text-muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+      padding-right: 2px;
+    }
+
+    /* Conflict Banner & Error Drawer */
+    .ls-banner-warn {
+      background-color: var(--warning-bg);
+      border-bottom: 1px solid var(--warning-border);
+      box-shadow: inset 3px 0 0 var(--warning-solid);
+      padding: 8px 12px;
+      font-size: 12px;
+      color: var(--text-primary);
+      flex-shrink: 0;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ls-drawer-err {
+      background-color: var(--danger-bg);
+      border-top: 1px solid var(--danger-border);
+      box-shadow: inset 3px 0 0 var(--danger-solid);
+      padding: 10px 12px;
+      flex-shrink: 0;
+    }
+    .ls-drawer-err-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--danger-text);
+      margin-bottom: 6px;
+    }
+    .ls-drawer-err pre {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.5;
+      color: var(--danger-text);
+      white-space: pre-wrap;
+      max-height: 112px;
+      overflow-y: auto;
+      user-select: text;
+    }
+
+    /* Code Editor Area — Exact Fixed Metrics for Zero Drift + SyncTeX */
+    .ls-editor-wrap {
+      flex: 1;
+      display: flex;
+      overflow: hidden;
+      position: relative;
+      min-height: 0;
+      background-color: var(--bg-surface);
+    }
+    .editor-metrics {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 20px;
+      tab-size: 2;
+    }
+    #lineNumbers {
+      width: 46px;
+      background-color: var(--bg-gutter);
+      color: var(--text-muted);
+      text-align: right;
+      user-select: none;
+      border-right: 1px solid var(--border-subtle);
+      overflow: hidden;
+      flex-shrink: 0;
+      padding: 12px 10px 48px 0;
+      white-space: pre;
+      font-variant-numeric: tabular-nums;
+    }
+    .ls-code-stage {
+      flex: 1;
+      min-width: 0;
+      position: relative;
+      overflow: hidden;
+    }
+    #editorHighlightLayer {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      pointer-events: none;
+      z-index: 0;
+    }
+    #editorHighlightInner {
+      position: relative;
+      padding: 12px 48px 48px 14px;
+      min-width: max-content;
+      min-height: 100%;
+    }
+    #editorHighlightText {
+      margin: 0;
+      padding: 0;
+      white-space: pre;
+      color: transparent;
+      font-weight: 400;
+    }
+    #latexCode {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      height: 100%;
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      caret-color: var(--brand-text);
+      resize: none;
+      outline: none;
+      padding: 12px 48px 48px 14px;
+      white-space: pre;
+      overflow: auto;
+      font-weight: 400;
+    }
+    #latexCode::selection {
+      background-color: var(--selection-bg);
+    }
+
+    @keyframes inverseLinePulse {
+      0%   { background-color: var(--hl-band-peak); box-shadow: inset 3px 0 0 var(--hl-bar); }
+      40%  { background-color: var(--hl-band); box-shadow: inset 3px 0 0 var(--hl-bar); }
+      100% { background-color: transparent; box-shadow: inset 3px 0 0 transparent; }
+    }
+    @keyframes inverseWordPulse {
+      0%   { background-color: var(--hl-word-peak); box-shadow: 0 0 0 2px var(--hl-bar); }
+      40%  { background-color: var(--hl-word); box-shadow: 0 0 0 1px var(--hl-word); }
+      100% { background-color: transparent; box-shadow: 0 0 0 0 transparent; }
+    }
+    .hl-band {
+      position: absolute;
+      left: 0;
+      right: 0;
+      background-color: var(--hl-band);
+      box-shadow: inset 3px 0 0 var(--hl-bar);
+      pointer-events: none;
+    }
+    .hl-band.fading { animation: inverseLinePulse 3.6s ease-out forwards; }
+    .hl-word {
+      border-radius: 3px;
+      background-color: var(--hl-word);
+      color: transparent;
+    }
+    .hl-word.fading { animation: inverseWordPulse 3.6s ease-out forwards; }
+
+    /* Editor Footer */
+    .ls-footer {
+      height: 30px;
+      background-color: var(--bg-surface-alt);
+      border-top: 1px solid var(--border-subtle);
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+    .ls-footer-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      font-variant-numeric: tabular-nums;
+    }
+    .ls-dirty-badge {
+      color: var(--warning-text);
+      font-family: var(--font-sans);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .ls-sync-text {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--font-sans);
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--success-text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ls-sync-text.is-warn { color: var(--warning-text); }
+
+    /* =====================================================================
+       PDF PREVIEW PANE (Architectural Drafting Desk Dot Grid)
+       ===================================================================== */
+    .ls-pdf-toolbar {
+      min-height: 38px;
+      padding: 4px 10px;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .ls-pdf-label {
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+    .ls-hint-pill {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--info-text);
+      background-color: var(--info-soft);
+      border: 1px solid var(--info-border);
+      padding: 2px 7px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .ls-compile-time {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--success-text);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .ls-zoom-group {
+      display: inline-flex;
+      align-items: center;
+      height: 28px;
+      background-color: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      padding: 0 2px;
+      gap: 1px;
+    }
+    .ls-zoom-btn {
+      width: 24px;
+      height: 24px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--text-primary);
+      font-size: 14px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background-color 120ms ease;
+    }
+    .ls-zoom-btn:hover { background-color: var(--bg-elevated-hover); }
+    .ls-zoom-input {
+      width: 36px;
+      background: transparent;
+      border: none;
+      text-align: center;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+    }
+    .ls-zoom-unit {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      margin-right: 3px;
+    }
+
+    #compileProgressBar {
+      height: 2px;
+      width: 100%;
+      background: transparent;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    #compileProgressLine {
+      height: 100%;
+      width: 45%;
+      background: linear-gradient(90deg, transparent, var(--brand-solid), transparent);
+      animation: lsProgress 1.1s ease-in-out infinite;
+    }
+    @keyframes lsProgress {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(300%); }
+    }
+
+    #pagesViewport {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: auto;
+      padding: 24px 20px 36px 20px;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 24px;
+      min-height: 0;
+      background-color: var(--bg-pdf-canvas);
+      background-image: radial-gradient(var(--bg-pdf-dot) 1px, transparent 1px);
+      background-size: 18px 18px;
+    }
+    .pdf-page-container {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: max-content;
+      min-width: 100%;
+      margin: 0 auto;
+    }
+    .a4-sheet-shadow {
+      box-shadow: var(--shadow-sheet);
+      border-radius: 3px;
+    }
+    .ls-page-caption {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 8px;
+      user-select: none;
+      font-variant-numeric: tabular-nums;
+    }
+    .ls-pdf-msg {
+      color: var(--text-muted);
+      font-size: 12.5px;
+      padding: 64px 24px;
+      text-align: center;
+    }
+    .ls-pdf-msg.warn { color: var(--warning-text); }
+    .ls-pdf-msg.err { color: var(--danger-text); }
+
+    /* Live Compiling Floating Pill */
+    #liveCompilingPill {
+      position: absolute;
+      bottom: 20px;
+      right: 22px;
+      z-index: 40;
+      background-color: var(--bg-toast);
+      border: 1px solid var(--brand-border);
+      color: var(--brand-text);
+      padding: 7px 14px;
+      border-radius: 999px;
+      box-shadow: var(--shadow-md);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 500;
+      align-items: center;
+      gap: 8px;
+      backdrop-filter: blur(10px);
+      pointer-events: none;
+    }
+    .ls-spinner {
+      width: 14px;
+      height: 14px;
+      animation: lsSpin 0.8s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes lsSpin {
+      to { transform: rotate(360deg); }
+    }
 
     /* PDF.js Native TextLayer Styling for 100% Selectable Text */
     .textLayer {
@@ -187,456 +1675,605 @@ __PDF_JS_CORE__
       transform-origin: 0% 0%;
     }
     .textLayer ::selection {
-      background: rgba(59, 130, 246, 0.45) !important;
+      background: var(--pdf-selection) !important;
       color: transparent !important;
     }
     .textLayer ::-moz-selection {
-      background: rgba(59, 130, 246, 0.45) !important;
+      background: var(--pdf-selection) !important;
       color: transparent !important;
     }
 
-    /* Fixed editor metrics prevent line-number drift & keep inverse-search highlight exact */
-    .editor-metrics {
-      font-family: 'Fira Code', Consolas, "Courier New", monospace;
-      font-size: 12px;
-      line-height: 19px;
-      tab-size: 2;
+    /* =====================================================================
+       TOAST NOTIFICATION
+       ===================================================================== */
+    #toastNotification {
+      position: fixed;
+      top: 56px;
+      right: 16px;
+      z-index: 70;
+      transform: translateY(-20px);
+      opacity: 0;
+      pointer-events: none;
+      transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 220ms ease;
     }
-    #editorHighlightLayer {
-      position: absolute;
-      inset: 0;
+    #toastNotification.is-visible {
+      transform: translateY(0);
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .ls-toast-card {
+      background-color: var(--bg-toast);
+      border: 1px solid var(--success-border);
+      box-shadow: inset 3px 0 0 var(--success-text), var(--shadow-lg);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      max-width: min(380px, 92vw);
+      backdrop-filter: blur(10px);
+    }
+    .ls-toast-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 999px;
+      background-color: var(--success-soft);
+      color: var(--success-text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      font-weight: 700;
+      font-size: 13px;
+    }
+    .ls-toast-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      line-height: 1.3;
+    }
+    .ls-toast-msg {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
       overflow: hidden;
-      pointer-events: none;
-      z-index: 0;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 220px;
+      margin-top: 1px;
     }
-    #editorHighlightInner {
-      position: relative;
-      padding: 12px 48px 48px 12px;
-      min-width: max-content;
-      min-height: 100%;
+
+    /* =====================================================================
+       MODALS
+       ===================================================================== */
+    .ls-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background-color: var(--bg-overlay);
+      backdrop-filter: blur(4px);
+      z-index: 80;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
     }
-    #editorHighlightText {
+    .ls-modal-card {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      width: 100%;
+      max-width: 440px;
+      padding: 22px;
+      box-shadow: var(--shadow-lg);
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      animation: lsPopIn 150ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .ls-modal-card.is-danger {
+      border-color: var(--danger-border);
+    }
+    @keyframes lsPopIn {
+      from { opacity: 0; transform: translateY(4px) scale(0.98); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .ls-modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .ls-modal-title {
       margin: 0;
-      padding: 0;
-      white-space: pre;
-      color: transparent;
-      font-weight: 500;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 9px;
     }
-    #latexCode {
-      position: relative;
-      z-index: 1;
-      padding: 12px 48px 48px 12px;
-      white-space: pre;
-      overflow: auto;
+    .ls-modal-title.danger { color: var(--danger-text); }
+    .ls-modal-badge {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background-color: var(--brand-soft);
+      color: var(--brand-text);
+      flex-shrink: 0;
     }
-    #lineNumbers {
-      padding: 12px 8px 48px 0;
-      white-space: pre;
+    .ls-modal-badge.danger {
+      background-color: var(--danger-soft);
+      color: var(--danger-text);
     }
-    @keyframes inverseLinePulse {
-      0%   { background-color: rgba(251, 191, 36, 0.36); box-shadow: inset 3px 0 0 #fbbf24; }
-      40%  { background-color: rgba(251, 191, 36, 0.24); box-shadow: inset 3px 0 0 #fbbf24; }
-      100% { background-color: rgba(251, 191, 36, 0.00); box-shadow: inset 3px 0 0 rgba(251, 191, 36, 0); }
+    .ls-label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-primary);
+      margin-bottom: 6px;
     }
-    @keyframes inverseWordPulse {
-      0%   { background-color: rgba(250, 204, 21, 0.72); box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.55); }
-      40%  { background-color: rgba(250, 204, 21, 0.48); box-shadow: 0 0 0 1px rgba(250, 204, 21, 0.30); }
-      100% { background-color: rgba(250, 204, 21, 0.00); box-shadow: 0 0 0 0 rgba(250, 204, 21, 0); }
+    .ls-help {
+      margin: 6px 0 0 0;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      line-height: 1.45;
     }
-    .hl-band {
+    .ls-danger-note {
+      margin: 10px 0 0 0;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--danger-text);
+      background-color: var(--danger-soft);
+      border: 1px solid var(--danger-border);
+    }
+    .ls-modal-foot {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      padding-top: 4px;
+    }
+
+    /* =====================================================================
+       RESPONSIVE BREAKPOINTS (Auxiliary Side Panel & Full Browser)
+       ===================================================================== */
+    .hide-sm { display: inline-flex; }
+    .hide-md { display: inline-flex; }
+    .hide-lg { display: none; }
+    .hide-xl { display: none; }
+
+    @media (max-width: 900px) {
+      .hide-md { display: none !important; }
+      .ls-switcher-title { max-width: 120px; }
+    }
+    @media (max-width: 680px) {
+      .hide-sm { display: none !important; }
+      .ls-divider { display: none; }
+      .ls-studio-header { padding: 6px 8px; gap: 5px; }
+      .ls-editor-pane { width: 48%; }
+      .ls-pdf-pane { width: 52%; }
+      #pagesViewport { padding: 14px 10px 28px 10px; }
+    }
+    @media (min-width: 1060px) {
+      .hide-lg { display: inline-flex; }
+    }
+    @media (min-width: 1240px) {
+      .hide-xl { display: inline-flex; }
+    }
+
+    /* Reduced Motion (WCAG 2.3.3) */
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+      .ls-pulse { animation: none !important; }
+      #compileProgressLine { width: 100%; animation: none !important; }
+    }
+
+    /* Screen-reader only helper */
+    .sr-only {
       position: absolute;
-      left: 0;
-      right: 0;
-      background-color: rgba(251, 191, 36, 0.22);
-      box-shadow: inset 3px 0 0 #fbbf24;
-      pointer-events: none;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border-width: 0;
     }
-    .hl-band.fading { animation: inverseLinePulse 3.6s ease-out forwards; }
-    .hl-word {
-      border-radius: 3px;
-      background-color: rgba(250, 204, 21, 0.58);
-      color: transparent;
-    }
-    .hl-word.fading { animation: inverseWordPulse 3.6s ease-out forwards; }
   </style>
 </head>
-<body class="bg-[#11111b] text-[#cdd6f4] h-screen flex flex-col overflow-hidden m-0 p-0 select-none">
+<body>
+  <div class="ls-shell">
 
-  <!-- Top Toast Notification -->
-  <div id="toastNotification" class="fixed top-14 right-4 z-50 transform transition-all duration-300 translate-y-[-140px] opacity-0 pointer-events-none">
-    <div class="bg-[#181825] border border-emerald-500/80 shadow-2xl rounded-xl p-3 flex items-center space-x-3 text-xs text-white max-w-[92vw]">
-      <div id="toastIcon" class="w-7 h-7 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0 text-sm font-bold">
-        &#10003;
+    <!-- Top Toast Notification -->
+    <div id="toastNotification" role="status" aria-live="polite" aria-atomic="true">
+      <div class="ls-toast-card">
+        <div id="toastIcon" class="ls-toast-icon" aria-hidden="true">&#10003;</div>
+        <div style="min-width:0; flex:1;">
+          <div id="toastTitle" class="ls-toast-title">Saved to Downloads Folder!</div>
+          <div id="toastMsg" class="ls-toast-msg">Downloads Folder</div>
+        </div>
+        <button id="toastExplorerBtn" onclick="openInExplorer()" class="ls-btn ls-btn-primary ls-btn-sm">
+          <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 19a2 2 0 01-2-2V7a2 2 0 012-2h4l2 2h4a2 2 0 012 2v1M5 19h14a2 2 0 002-2v-5a2 2 0 00-2-2H9a2 2 0 00-2 2v5a2 2 0 01-2 2z"/></svg>
+          <span>Open</span>
+        </button>
       </div>
-      <div class="space-y-0.5 min-w-0">
-        <div id="toastTitle" class="font-semibold text-emerald-400 text-xs">Saved to Downloads Folder!</div>
-        <div id="toastMsg" class="text-gray-300 font-mono text-[11px] truncate max-w-[260px]">Downloads Folder</div>
-      </div>
-      <button id="toastExplorerBtn" onclick="openInExplorer()" class="ml-1 bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition pointer-events-auto shadow-sm flex items-center gap-1 shrink-0 cursor-pointer active:scale-95">
-        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 19a2 2 0 01-2-2V7a2 2 0 012-2h4l2 2h4a2 2 0 012 2v1M5 19h14a2 2 0 002-2v-5a2 2 0 00-2-2H9a2 2 0 00-2 2v5a2 2 0 01-2 2z"/></svg>
-        <span>Open</span>
-      </button>
     </div>
-  </div>
 
-  <!-- VIEW 1: Overleaf-style Projects Dashboard View -->
-  <div id="projectsDashboardView" class="hidden flex-1 flex-col h-full bg-[#11111b] overflow-hidden">
-    <header class="min-h-12 border-b border-[#28283d] bg-[#181825] px-4 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 shadow-sm z-10">
-      <div class="flex items-center space-x-2.5">
-        <div class="w-7 h-7 rounded-lg bg-blue-600 flex items-center justify-center text-white font-bold text-xs shadow-md shrink-0">L</div>
-        <div class="leading-tight">
-          <div class="flex items-center space-x-1.5">
-            <span class="text-sm font-bold text-white tracking-tight">LaTeX Studio</span>
-            <span class="hidden sm:inline px-1.5 py-0.2 rounded text-[10px] font-mono font-medium bg-blue-500/10 text-blue-400 border border-blue-500/20">Overleaf Companion</span>
+    <!-- VIEW 1: Overleaf-style Projects Dashboard View -->
+    <div id="projectsDashboardView" class="ls-view hidden">
+      <header class="ls-header">
+        <div class="ls-brand">
+          <div class="ls-logo" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 4H6l7 8-7 8h12"/>
+            </svg>
           </div>
-          <div class="text-[10px] text-gray-400 hidden sm:block">Tectonic XeTeX &bull; Disk-Sync Protected</div>
-        </div>
-      </div>
-
-      <div class="flex-1 min-w-[160px] max-w-md">
-        <div class="relative">
-          <svg class="w-3.5 h-3.5 text-gray-500 absolute left-3 top-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-          <input type="text" id="projectSearchInput" oninput="onSearchProjects(this.value)" placeholder="Search projects..." class="w-full bg-[#11111b] border border-[#313244] text-xs text-white rounded-lg pl-8 pr-3 py-1.5 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none placeholder-gray-500 transition font-sans" />
-        </div>
-      </div>
-
-      <div class="flex items-center space-x-2">
-        <button onclick="refreshProjectsDashboard()" title="Refresh projects" class="p-1.5 rounded-lg bg-[#24273a] hover:bg-[#313244] text-gray-300 hover:text-white border border-[#363a4f] transition cursor-pointer active:scale-95">
-          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-        </button>
-
-        <button onclick="openNewProjectModal()" class="flex items-center space-x-1 text-xs bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg transition font-semibold shadow-sm cursor-pointer active:scale-95 whitespace-nowrap">
-          <span class="text-sm font-bold leading-none">+</span>
-          <span>New Project</span>
-        </button>
-
-        <button id="dashReturnToEditorBtn" onclick="returnToEditor()" class="hidden flex items-center space-x-1 text-xs bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white px-2.5 py-1.5 rounded-lg border border-emerald-500/30 transition font-medium cursor-pointer whitespace-nowrap">
-          <span>Editor</span>
-          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/></svg>
-        </button>
-      </div>
-    </header>
-
-    <div class="flex-1 overflow-y-auto px-4 py-6">
-      <div class="max-w-6xl mx-auto space-y-5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h1 class="text-lg font-bold text-white flex items-center gap-2">
-              <span>All Projects</span>
-              <span id="dashProjectCountBadge" class="text-xs font-mono font-medium px-2 py-0.5 rounded-full bg-[#24273a] text-gray-300 border border-[#363a4f]">0</span>
-            </h1>
-            <p class="text-[11px] text-gray-400 mt-0.5">
-              Discovered workspaces: <code id="dashProjectsRootLabel" class="text-blue-400 font-mono">__PROJECTS_ROOT_LABEL__</code>
-            </p>
-          </div>
-
-          <div class="flex items-center space-x-2 text-xs text-gray-400">
-            <span id="dashBackendDot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span id="dashBackendLabel">Backend Connected</span>
+            <div style="display:flex; align-items:center; gap:7px;">
+              <span class="ls-brand-title">LaTeX Studio</span>
+              <span class="ls-brand-badge hide-sm">Overleaf Companion</span>
+            </div>
+            <div class="ls-brand-sub hide-sm">Tectonic XeTeX &bull; Disk-Sync Protected</div>
           </div>
         </div>
 
-        <div class="bg-[#181825] border border-[#28283d] rounded-xl overflow-x-auto shadow-xl">
-          <table class="w-full text-left text-xs border-collapse min-w-[560px]">
-            <thead>
-              <tr class="border-b border-[#28283d] bg-[#14141f] text-gray-400 font-medium uppercase tracking-wider text-[10px]">
-                <th class="py-3 px-4">Project Title</th>
-                <th class="py-3 px-3">Class</th>
-                <th class="py-3 px-3">Status / Pages</th>
-                <th class="py-3 px-3">Last Modified</th>
-                <th class="py-3 px-4 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody id="projectsTableBody" class="divide-y divide-[#222233]"></tbody>
-          </table>
+        <div class="ls-dash-search-wrap">
+          <svg class="ls-dash-search-icon" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+          <label for="projectSearchInput" class="sr-only">Search projects</label>
+          <input type="text" id="projectSearchInput" oninput="onSearchProjects(this.value)" placeholder="Search projects, class, or path..." class="ls-input ls-search-input" />
+        </div>
 
-          <div id="projectsEmptyState" class="hidden py-14 flex flex-col items-center justify-center text-center text-gray-400 space-y-3">
-            <div class="w-12 h-12 rounded-full bg-[#24273a] flex items-center justify-center text-gray-500">
-              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
-            </div>
+        <div class="ls-header-group">
+          <button onclick="toggleTheme()" class="ls-btn ls-btn-surface ls-btn-icon ls-theme-btn" aria-label="Switch color theme" title="Toggle Dark / Light theme" aria-pressed="true">
+            <svg class="icon-sun" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path stroke-linecap="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
+            <svg class="icon-moon" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>
+          </button>
+
+          <button onclick="refreshProjectsDashboard()" class="ls-btn ls-btn-surface ls-btn-icon" aria-label="Refresh projects list" title="Refresh projects">
+            <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+          </button>
+
+          <button onclick="openNewProjectModal()" class="ls-btn ls-btn-primary">
+            <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
+            <span>New Project</span>
+          </button>
+
+          <button id="dashReturnToEditorBtn" onclick="returnToEditor()" class="ls-btn ls-btn-soft-brand hidden">
+            <span>Editor</span>
+            <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M14 5l7 7m0 0l-7 7m7-7H3"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="ls-dash-scroll">
+        <div class="ls-dash-inner">
+          <div class="ls-dash-hero">
             <div>
-              <div class="text-sm font-semibold text-gray-300">No projects found</div>
-              <div class="text-xs text-gray-500 mt-0.5">Try searching with another keyword or create a new project.</div>
+              <h1 class="ls-dash-title">
+                <span>All Projects</span>
+                <span id="dashProjectCountBadge" class="ls-count-badge">0</span>
+              </h1>
+              <p class="ls-dash-subtitle">
+                Discovered workspaces: <code id="dashProjectsRootLabel" class="ls-dash-root-code">__PROJECTS_ROOT_LABEL__</code>
+              </p>
             </div>
-            <button onclick="openNewProjectModal()" class="mt-2 bg-blue-600 hover:bg-blue-500 text-white px-3.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer">
-              + Create New Project
-            </button>
+
+            <div class="ls-backend-chip" role="status" aria-live="polite">
+              <span id="dashBackendDot" class="ls-dot ls-dot-success" aria-hidden="true"></span>
+              <span id="dashBackendLabel">Backend Connected</span>
+            </div>
+          </div>
+
+          <div class="ls-card">
+            <table class="ls-table">
+              <thead>
+                <tr>
+                  <th scope="col">Project Title</th>
+                  <th scope="col">Class</th>
+                  <th scope="col">Status / Pages</th>
+                  <th scope="col">Last Modified</th>
+                  <th scope="col" style="text-align:right;">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="projectsTableBody"></tbody>
+            </table>
+
+            <div id="projectsEmptyState" class="ls-empty hidden">
+              <div class="ls-empty-icon" aria-hidden="true">
+                <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+              </div>
+              <div class="ls-empty-title">No projects found</div>
+              <div class="ls-empty-sub">Try searching with another keyword or create a fresh IEEE, report, or blank LaTeX project.</div>
+              <button onclick="openNewProjectModal()" class="ls-btn ls-btn-primary ls-btn-lg" style="margin-top:6px;">
+                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
+                <span>Create New Project</span>
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      </main>
     </div>
-  </div>
 
-  <!-- VIEW 2: Overleaf-style Split Studio Editor View -->
-  <div id="studioView" class="flex-1 flex flex-col h-full overflow-hidden relative">
-    <!-- Responsive Top Navigation Bar (Clean in narrow side panel AND full browser) -->
-    <header class="min-h-11 border-b border-[#28283d] bg-[#181825] px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5 shrink-0 shadow-sm z-20">
-      <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
-        <button onclick="showProjectsDashboard()" class="flex items-center space-x-1 text-[11px] bg-[#24273a] hover:bg-[#313244] text-white px-2 py-1 rounded-lg border border-[#3b3f58] transition font-semibold cursor-pointer active:scale-95 whitespace-nowrap shrink-0" title="View all projects in dashboard">
-          <svg class="w-3 h-3 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
-          <span>Projects</span>
-        </button>
-
-        <!-- Current Project Name with Quick Switcher & Inline Rename trigger -->
-        <div class="relative flex items-center gap-1 bg-[#11111b] px-2 py-1 rounded-lg border border-[#313244] min-w-0">
-          <button onclick="toggleProjectSwitcher(event)" class="flex items-center gap-1 text-left hover:text-blue-300 transition cursor-pointer min-w-0" title="Click to switch project quickly">
-            <svg class="w-3 h-3 text-blue-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
-            <span id="studioProjectTitle" class="text-[11px] font-semibold text-white max-w-[140px] md:max-w-[200px] truncate"></span>
-            <svg class="w-3 h-3 text-gray-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
-          </button>
-          <button onclick="triggerRenameFromHeader()" class="p-0.5 text-gray-400 hover:text-blue-400 rounded transition cursor-pointer shrink-0" title="Rename this project">
-            <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
+    <!-- VIEW 2: Overleaf-style Split Studio Editor View -->
+    <div id="studioView" class="ls-view">
+      <header class="ls-header ls-studio-header">
+        <!-- Left Group: Navigation & Active Project -->
+        <div class="ls-header-group">
+          <button onclick="showProjectsDashboard()" class="ls-btn ls-btn-ghost" title="View all projects in dashboard" aria-label="Back to projects dashboard">
+            <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
+            <span class="hide-sm">Projects</span>
           </button>
 
-          <div id="projectSwitcherMenu" class="hidden absolute left-0 top-8 w-72 bg-[#181825] border border-[#363a4f] rounded-xl shadow-2xl z-50 py-1.5 overflow-hidden">
-            <div class="px-3 py-1.5 text-[10px] font-mono uppercase tracking-wider text-gray-400 border-b border-[#28283d] flex items-center justify-between">
-              <span>Switch Project</span>
-              <button onclick="showProjectsDashboard()" class="text-blue-400 hover:underline cursor-pointer normal-case">Manage All</button>
-            </div>
-            <div id="projectSwitcherList" class="max-h-64 overflow-y-auto divide-y divide-[#222233]/60"></div>
-          </div>
-        </div>
-
-        <button onclick="openNewProjectModal()" class="flex items-center space-x-1 text-[11px] bg-[#24273a] hover:bg-[#313244] text-gray-200 px-2 py-1 rounded-lg transition font-medium border border-[#363a4f] cursor-pointer active:scale-95 whitespace-nowrap shrink-0" title="Create another project">
-          <span class="text-blue-400 font-bold">+</span>
-          <span>New</span>
-        </button>
-
-        <span id="currentFileNameBadge" class="hidden lg:inline text-[11px] font-mono text-gray-300 bg-black/20 px-2 py-0.5 rounded border border-[#28283d] truncate max-w-[160px]">main.tex</span>
-      </div>
-
-      <div class="flex items-center gap-1.5 flex-wrap">
-        <div id="statusBadge" class="flex items-center space-x-1 text-[11px] text-emerald-400 bg-emerald-500/10 px-2 py-1 rounded-full border border-emerald-500/20 whitespace-nowrap shrink-0">
-          <span id="statusDot" class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-          <span id="statusText" class="font-medium text-[10px]">Ready</span>
-        </div>
-
-        <button id="autoCompileToggleBtn" onclick="toggleAutoCompile()" class="flex items-center space-x-1 text-[11px] bg-[#24273a] hover:bg-[#313244] text-emerald-400 px-2 py-1 rounded-lg border border-emerald-500/30 transition font-medium cursor-pointer active:scale-95 whitespace-nowrap shrink-0" title="Toggle automatic compilation on edit">
-          <span id="autoCompileDot" class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-          <span id="autoCompileLabel" class="font-medium text-[10px]">Live: ON</span>
-        </button>
-
-        <button onclick="triggerCompile(false)" id="recompileBtn" class="flex items-center space-x-1 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 rounded-lg transition font-semibold shadow-sm cursor-pointer active:scale-95 whitespace-nowrap shrink-0" title="Recompile (Ctrl+Enter)">
-          <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-          <span>Recompile</span>
-          <kbd class="hidden xl:inline text-[9px] bg-emerald-800/80 px-1 py-0.2 rounded font-mono font-normal">Ctrl+Enter</kbd>
-        </button>
-
-        <button onclick="exportDownloads('pdf')" class="flex items-center space-x-1 text-[11px] bg-blue-600 hover:bg-blue-500 text-white px-2.5 py-1 rounded-lg transition font-medium shadow-sm cursor-pointer active:scale-95 whitespace-nowrap shrink-0" title="Download compiled PDF to system Downloads folder">
-          <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-          <span>PDF</span>
-        </button>
-
-        <button onclick="exportDownloads('zip')" class="flex items-center space-x-1 text-[11px] bg-purple-600 hover:bg-purple-500 text-white px-2.5 py-1 rounded-lg transition font-medium shadow-sm cursor-pointer active:scale-95 whitespace-nowrap shrink-0" title="Download Overleaf-ready project ZIP to system Downloads folder">
-          <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"/></svg>
-          <span>ZIP</span>
-        </button>
-
-        <button onclick="copyCode()" id="copyBtn" class="flex items-center space-x-1 text-[11px] border border-[#313244] text-gray-300 px-2 py-1 rounded-lg hover:bg-[#24273a] transition font-medium cursor-pointer whitespace-nowrap shrink-0" title="Copy current file contents">
-          <span id="copyBtnText">Copy</span>
-        </button>
-      </div>
-    </header>
-
-    <!-- Split Studio Layout -->
-    <div class="flex-1 flex overflow-hidden min-h-0">
-
-      <!-- Left Pane: LaTeX Code Editor (46%) -->
-      <div class="w-[46%] min-w-0 flex flex-col border-r border-[#28283d] bg-[#181825] text-[#cdd6f4]">
-        <!-- Dynamic Multi-File Tab Bar -->
-        <div class="h-9 bg-[#11111b] border-b border-[#28283d] px-2 flex items-center justify-between text-xs gap-2 shrink-0">
-          <div id="editorTabsContainer" class="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1 h-full pt-1"></div>
-          <div class="hidden md:flex items-center space-x-1.5 text-[10px] text-gray-400 font-mono whitespace-nowrap shrink-0 pr-1">
-            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-            <span>XeTeX</span>
-          </div>
-        </div>
-
-        <!-- External Disk Change / Conflict Banner -->
-        <div id="conflictBanner" class="hidden bg-amber-950/90 border-b border-amber-500/50 px-3 py-2 text-[11px] text-amber-100 shrink-0">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-1.5 min-w-0">
-              <svg class="w-3.5 h-3.5 text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
-              <span id="conflictBannerText" class="leading-snug">This file changed externally on disk. Auto-save is paused to protect your edits.</span>
-            </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-              <button onclick="resolveConflictReload()" class="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[10px] cursor-pointer whitespace-nowrap">Load Disk Version</button>
-              <button onclick="resolveConflictOverwrite()" class="px-2 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-semibold text-[10px] cursor-pointer whitespace-nowrap">Overwrite Disk</button>
-              <button onclick="dismissConflictBanner()" class="px-1.5 py-1 text-gray-300 hover:text-white cursor-pointer font-bold">&times;</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Code Textarea, Highlight Backdrop & Line Numbers -->
-        <div class="flex-1 flex overflow-hidden relative min-h-0">
-          <div id="lineNumbers" class="w-10 bg-[#11111b] text-gray-600 text-right select-none editor-metrics border-r border-[#28283d] overflow-hidden shrink-0">1</div>
-          <div class="flex-1 min-w-0 relative overflow-hidden">
-            <div id="editorHighlightLayer" aria-hidden="true">
-              <div id="editorHighlightInner">
-                <div id="editorHighlightBand" class="hidden hl-band"></div>
-                <pre id="editorHighlightText" class="editor-metrics"></pre>
-              </div>
-            </div>
-            <textarea id="latexCode" spellcheck="false" onscroll="syncScroll()" class="w-full h-full bg-transparent text-[#cdd6f4] resize-none outline-none editor-metrics selection:bg-blue-600/30 font-medium"></textarea>
-          </div>
-        </div>
-
-        <!-- Collapsible In-App LaTeX Error Drawer -->
-        <div id="errorDrawer" class="hidden bg-red-950/80 border-t border-red-500/40 px-3 py-2 text-xs font-mono text-red-200 shrink-0">
-          <div class="flex items-center justify-between font-semibold text-red-400 mb-1">
-            <span class="flex items-center gap-1.5">
-              <svg class="w-3.5 h-3.5 text-red-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-              <span>LaTeX Notice</span>
-            </span>
-            <button onclick="dismissErrorDrawer()" class="text-gray-400 hover:text-white cursor-pointer font-bold px-1">&times;</button>
-          </div>
-          <pre id="errorDrawerText" class="text-[11px] leading-snug whitespace-pre-wrap max-h-24 overflow-y-auto selection:bg-red-800 text-red-300"></pre>
-        </div>
-
-        <!-- Editor Footer -->
-        <div class="h-7 bg-[#11111b] border-t border-[#28283d] px-3 flex items-center justify-between text-[10px] text-gray-400 font-mono shrink-0 gap-2">
-          <div class="flex items-center gap-2 min-w-0">
-            <span id="lineCount" class="whitespace-nowrap">Lines: 0</span>
-            <span id="dirtyIndicator" class="hidden text-amber-400 whitespace-nowrap">&bull; Unsaved</span>
-          </div>
-          <span id="syncFooterStatus" class="text-emerald-400 flex items-center gap-1 font-sans whitespace-nowrap truncate">
-            <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
-            <span>Disk-Sync Active</span>
-          </span>
-        </div>
-      </div>
-
-      <!-- Right Pane: Real Vector PDF.js Canvas Viewer with Native Text Selection (54%) -->
-      <div class="w-[54%] min-w-0 flex flex-col viewer-bg overflow-hidden relative">
-
-        <!-- Responsive PDF Toolbar -->
-        <div class="min-h-9 bg-[#1a1b1e] border-b border-[#2c2d31] px-2.5 py-1 flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-gray-200 shrink-0">
-          <div class="flex items-center gap-1.5 flex-wrap">
-            <span class="hidden sm:inline font-semibold text-gray-200 tracking-wide whitespace-nowrap">PDF</span>
-            <span id="pageCountBadge" class="bg-[#28292d] px-2 py-0.5 rounded text-[10px] text-gray-300 font-mono border border-gray-700 whitespace-nowrap">
-              Page 1 of 1
-            </span>
-            <span class="hidden lg:inline text-[10px] bg-blue-500/10 text-blue-400 px-1.5 py-0.5 rounded border border-blue-500/20 font-medium whitespace-nowrap" title="Select text to copy, or double-click any word to jump to its LaTeX source line">
-              Dbl-click to jump
-            </span>
-          </div>
-
-          <div class="flex items-center gap-1.5 text-[10px] flex-wrap">
-            <span id="compileTime" class="text-emerald-400 font-mono font-medium whitespace-nowrap">&#10003; Ready</span>
-
-            <div class="flex items-center bg-[#28292d] border border-gray-700 rounded-lg p-0.5">
-              <button onclick="stepZoom(-5)" class="w-5 h-5 flex items-center justify-center hover:bg-gray-700 text-gray-200 hover:text-white rounded font-bold text-xs transition active:scale-90 cursor-pointer" title="Zoom out (-5%)">
-                &minus;
-              </button>
-              <div class="flex items-center px-0.5">
-                <input type="number" id="zoomInput" value="100" min="20" max="300" step="1" onchange="onZoomInputCommit(this.value)" oninput="onZoomInputDebounced(this.value)" class="w-9 bg-transparent text-center font-mono text-[10px] text-white outline-none font-semibold" />
-                <span class="text-gray-400 text-[9px]">%</span>
-              </div>
-              <button onclick="stepZoom(5)" class="w-5 h-5 flex items-center justify-center hover:bg-gray-700 text-gray-200 hover:text-white rounded font-bold text-xs transition active:scale-90 cursor-pointer" title="Zoom in (+5%)">
-                &#43;
-              </button>
-            </div>
-
-            <button onclick="fitWidth()" class="hover:bg-gray-700 text-gray-300 hover:text-white px-1.5 py-0.5 rounded transition text-[10px] cursor-pointer whitespace-nowrap" title="Fit page width">
-              Fit
+          <!-- Current Project Name with Quick Switcher & Rename -->
+          <div class="ls-switcher">
+            <button id="projectSwitcherBtn" onclick="toggleProjectSwitcher(event)" class="ls-switcher-trigger" title="Click to switch project quickly" aria-haspopup="menu" aria-expanded="false" aria-controls="projectSwitcherMenu">
+              <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="color:var(--brand-text); flex-shrink:0;" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+              <span id="studioProjectTitle" class="ls-switcher-title"></span>
+              <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" style="color:var(--text-muted); flex-shrink:0;" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
             </button>
-            <button onclick="setExactZoom(100)" class="hidden sm:inline hover:bg-gray-700 text-gray-300 hover:text-white px-1.5 py-0.5 rounded transition text-[10px] cursor-pointer whitespace-nowrap">
-              100%
+            <button onclick="triggerRenameFromHeader()" class="ls-btn ls-btn-icon-sm" style="color:var(--text-muted);" title="Rename this project" aria-label="Rename current project">
+              <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
+            </button>
+
+            <div id="projectSwitcherMenu" role="menu" class="ls-switcher-menu hidden">
+              <div class="ls-switcher-head">
+                <span>Switch Project</span>
+                <button onclick="showProjectsDashboard()" class="ls-switcher-link">Manage All</button>
+              </div>
+              <div id="projectSwitcherList" class="ls-switcher-list"></div>
+            </div>
+          </div>
+
+          <button onclick="openNewProjectModal()" class="ls-btn ls-btn-ghost" title="Create another project" aria-label="Create new project">
+            <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" style="color:var(--brand-text);" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
+            <span class="hide-md">New</span>
+          </button>
+
+          <span id="currentFileNameBadge" class="ls-file-pill hide-lg">main.tex</span>
+        </div>
+
+        <!-- Right Group: Status, Preferences, Primary Compile, Exports -->
+        <div class="ls-header-group">
+          <div id="statusBadge" class="ls-status" role="status" aria-live="polite">
+            <span id="statusDot" class="ls-dot ls-dot-success" aria-hidden="true"></span>
+            <span id="statusText">Ready</span>
+          </div>
+
+          <button id="autoCompileToggleBtn" onclick="toggleAutoCompile()" class="ls-live-toggle" aria-pressed="true" title="Toggle automatic compilation on edit">
+            <span id="autoCompileDot" class="ls-dot ls-dot-success" aria-hidden="true"></span>
+            <span id="autoCompileLabel">Live: ON</span>
+          </button>
+
+          <button onclick="toggleTheme()" class="ls-btn ls-btn-surface ls-btn-icon ls-theme-btn" aria-label="Switch color theme" title="Toggle Dark / Light theme" aria-pressed="true">
+            <svg class="icon-sun" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path stroke-linecap="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
+            <svg class="icon-moon" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>
+          </button>
+
+          <span class="ls-divider" aria-hidden="true"></span>
+
+          <button onclick="triggerCompile(false)" id="recompileBtn" class="ls-btn ls-btn-primary" title="Recompile (Ctrl+Enter)">
+            <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+            <span>Recompile</span>
+            <kbd class="ls-kbd hide-xl">Ctrl+Enter</kbd>
+          </button>
+
+          <div class="ls-segmented" role="group" aria-label="Export options">
+            <button onclick="exportDownloads('pdf')" title="Download compiled PDF to system Downloads folder" aria-label="Download compiled PDF">
+              <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+              <span>PDF</span>
+            </button>
+            <button onclick="exportDownloads('zip')" title="Download Overleaf-ready project ZIP to system Downloads folder" aria-label="Download Overleaf ZIP">
+              <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"/></svg>
+              <span>ZIP</span>
             </button>
           </div>
-        </div>
 
-        <div id="compileProgressBar" class="h-0.5 w-full bg-transparent overflow-hidden shrink-0">
-          <div id="compileProgressLine" class="h-full bg-blue-500 w-full hidden animate-pulse"></div>
+          <button onclick="copyCode()" id="copyBtn" class="ls-btn ls-btn-ghost" title="Copy current file contents" aria-label="Copy current file contents">
+            <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+            <span id="copyBtnText" class="hide-sm">Copy</span>
+          </button>
         </div>
+      </header>
 
-        <div id="pagesViewport" class="flex-1 overflow-y-auto p-4 md:p-6 space-y-6 flex flex-col items-center select-text min-h-0"></div>
+      <!-- Split Studio Layout -->
+      <div class="ls-split">
 
-        <div id="liveCompilingPill" class="absolute bottom-5 right-6 z-40 bg-[#181825]/95 border border-blue-500/50 text-blue-300 px-3 py-1.5 rounded-full shadow-2xl text-[11px] font-mono hidden items-center space-x-2 backdrop-blur-md pointer-events-none">
-          <svg class="animate-spin h-3.5 w-3.5 text-blue-400" fill="none" viewBox="0 0 24 24">
-            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
-          </svg>
-          <span id="liveCompilingMsg">Rendering live preview...</span>
-        </div>
+        <!-- Left Pane: LaTeX Code Editor (46%) -->
+        <section class="ls-editor-pane" aria-label="LaTeX Source Editor">
+          <!-- Dynamic Multi-File Tab Bar -->
+          <div class="ls-subbar">
+            <div id="editorTabsContainer" role="tablist" aria-label="Project files" class="ls-tabs-scroll no-scrollbar"></div>
+            <div class="ls-engine-chip hide-md" title="Tectonic XeTeX compiler">
+              <span class="ls-dot ls-dot-success" aria-hidden="true"></span>
+              <span>XeTeX</span>
+            </div>
+          </div>
+
+          <!-- External Disk Change / Conflict Banner -->
+          <div id="conflictBanner" role="alert" class="ls-banner-warn hidden">
+            <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
+              <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="color:var(--warning-text); flex-shrink:0;" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
+              <span id="conflictBannerText" style="line-height:1.35;">This file changed externally on disk. Auto-save is paused to protect your edits.</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+              <button onclick="resolveConflictReload()" class="ls-btn ls-btn-primary ls-btn-sm">Load Disk Version</button>
+              <button onclick="resolveConflictOverwrite()" class="ls-btn ls-btn-sm" style="background-color:var(--warning-solid); color:#fff;">Overwrite Disk</button>
+              <button onclick="dismissConflictBanner()" class="ls-btn ls-btn-icon-sm" aria-label="Dismiss conflict banner" title="Dismiss">&times;</button>
+            </div>
+          </div>
+
+          <!-- Code Textarea, Highlight Backdrop & Line Numbers -->
+          <div class="ls-editor-wrap">
+            <div id="lineNumbers" class="editor-metrics" aria-hidden="true">1</div>
+            <div class="ls-code-stage">
+              <div id="editorHighlightLayer" aria-hidden="true">
+                <div id="editorHighlightInner">
+                  <div id="editorHighlightBand" class="hidden hl-band"></div>
+                  <pre id="editorHighlightText" class="editor-metrics"></pre>
+                </div>
+              </div>
+              <label for="latexCode" class="sr-only">LaTeX source code editor</label>
+              <textarea id="latexCode" spellcheck="false" onscroll="syncScroll()" class="editor-metrics"></textarea>
+            </div>
+          </div>
+
+          <!-- Collapsible In-App LaTeX Error Drawer -->
+          <div id="errorDrawer" role="alert" class="ls-drawer-err hidden">
+            <div class="ls-drawer-err-head">
+              <span style="display:inline-flex; align-items:center; gap:6px;">
+                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                <span>LaTeX Notice</span>
+              </span>
+              <button onclick="dismissErrorDrawer()" class="ls-btn ls-btn-icon-sm" style="color:var(--text-secondary); font-size:16px;" aria-label="Close error drawer" title="Close">&times;</button>
+            </div>
+            <pre id="errorDrawerText"></pre>
+          </div>
+
+          <!-- Editor Footer -->
+          <footer class="ls-footer">
+            <div class="ls-footer-left">
+              <span id="lineCount">Lines: 0</span>
+              <span id="dirtyIndicator" class="ls-dirty-badge hidden">&bull; Unsaved</span>
+            </div>
+            <span id="syncFooterStatus" class="ls-sync-text">
+              <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
+              <span>Disk-Sync Active</span>
+            </span>
+          </footer>
+        </section>
+
+        <!-- Right Pane: Real Vector PDF.js Canvas Viewer with Native Text Selection (54%) -->
+        <section class="ls-pdf-pane" aria-label="PDF Live Preview">
+          <div class="ls-subbar ls-pdf-toolbar">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span class="ls-pdf-label hide-sm">PDF</span>
+              <span id="pageCountBadge" class="ls-page-pill">Page 1 of 1</span>
+              <span class="ls-hint-pill hide-lg" title="Select text to copy, or double-click any word to jump to its LaTeX source line">Dbl-click &rarr; source</span>
+            </div>
+
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <span id="compileTime" class="ls-compile-time">&#10003; Ready</span>
+
+              <div class="ls-zoom-group" role="group" aria-label="Zoom controls">
+                <button onclick="stepZoom(-5)" class="ls-zoom-btn" title="Zoom out (-5%)" aria-label="Zoom out">&minus;</button>
+                <label for="zoomInput" class="sr-only">Zoom percentage</label>
+                <input type="number" id="zoomInput" value="100" min="20" max="300" step="1" onchange="onZoomInputCommit(this.value)" oninput="onZoomInputDebounced(this.value)" class="ls-zoom-input" />
+                <span class="ls-zoom-unit" aria-hidden="true">%</span>
+                <button onclick="stepZoom(5)" class="ls-zoom-btn" title="Zoom in (+5%)" aria-label="Zoom in">&#43;</button>
+              </div>
+
+              <button onclick="fitWidth()" class="ls-btn ls-btn-ghost ls-btn-sm" title="Fit page width">Fit</button>
+              <button onclick="setExactZoom(100)" class="ls-btn ls-btn-ghost ls-btn-sm hide-sm" title="Reset zoom to 100%">100%</button>
+            </div>
+          </div>
+
+          <div id="compileProgressBar" aria-hidden="true">
+            <div id="compileProgressLine" class="hidden"></div>
+          </div>
+
+          <div id="pagesViewport" class="select-text"></div>
+
+          <div id="liveCompilingPill" class="hidden" role="status" aria-live="polite">
+            <svg class="ls-spinner" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+              <circle style="opacity:0.25;" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+              <path style="opacity:0.85;" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+            </svg>
+            <span id="liveCompilingMsg">Rendering live preview...</span>
+          </div>
+        </section>
       </div>
     </div>
   </div>
 
   <!-- MODAL 1: Rename Project Modal -->
-  <div id="renameModal" class="fixed inset-0 bg-black/75 backdrop-blur-xs z-50 hidden items-center justify-center p-4">
-    <div class="bg-[#181825] border border-[#313244] rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-5">
-      <div class="flex items-center justify-between">
-        <h3 class="text-base font-bold text-white flex items-center gap-2">
-          <svg class="w-4 h-4 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
+  <div id="renameModal" class="ls-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="renameModalTitle" onclick="if(event.target===this) closeRenameModal()">
+    <div class="ls-modal-card">
+      <div class="ls-modal-head">
+        <h3 id="renameModalTitle" class="ls-modal-title">
+          <span class="ls-modal-badge" aria-hidden="true">
+            <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
+          </span>
           <span>Rename Project</span>
         </h3>
-        <button onclick="closeRenameModal()" class="text-gray-400 hover:text-white text-lg font-bold p-1 cursor-pointer">&times;</button>
+        <button onclick="closeRenameModal()" class="ls-btn ls-btn-icon-sm" style="font-size:18px; color:var(--text-muted);" aria-label="Close rename modal">&times;</button>
       </div>
       <input type="hidden" id="renameTargetProjectId" value="" />
       <div>
-        <label class="block text-xs font-semibold text-gray-300 mb-1.5">Project Title</label>
-        <input type="text" id="renameProjectInput" class="w-full bg-[#11111b] border border-[#363a4f] rounded-lg px-3.5 py-2 text-xs text-white focus:border-blue-500 outline-none font-medium" />
-        <p class="text-[11px] text-gray-500 mt-1.5">Updates the project title across the studio, dashboard, and exports.</p>
+        <label for="renameProjectInput" class="ls-label">Project Title</label>
+        <input type="text" id="renameProjectInput" class="ls-input" onkeydown="if(event.key==='Enter') submitRenameProject()" />
+        <p class="ls-help">Updates the project title across the studio, dashboard, and exports.</p>
       </div>
-      <div class="flex items-center justify-end space-x-2.5 pt-2">
-        <button onclick="closeRenameModal()" class="px-4 py-2 text-xs font-medium text-gray-300 hover:text-white hover:bg-[#24273a] rounded-lg transition cursor-pointer">Cancel</button>
-        <button onclick="submitRenameProject()" id="submitRenameBtn" class="px-4 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition shadow-sm cursor-pointer active:scale-95">Save Changes</button>
+      <div class="ls-modal-foot">
+        <button onclick="closeRenameModal()" class="ls-btn ls-btn-ghost ls-btn-lg">Cancel</button>
+        <button onclick="submitRenameProject()" id="submitRenameBtn" class="ls-btn ls-btn-primary ls-btn-lg">Save Changes</button>
       </div>
     </div>
   </div>
 
   <!-- MODAL 2: Delete Project Modal -->
-  <div id="deleteModal" class="fixed inset-0 bg-black/80 backdrop-blur-xs z-50 hidden items-center justify-center p-4">
-    <div class="bg-[#181825] border border-red-500/30 rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-5">
-      <div class="flex items-center justify-between">
-        <h3 class="text-base font-bold text-red-400 flex items-center gap-2">
-          <svg class="w-5 h-5 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+  <div id="deleteModal" class="ls-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="deleteModalTitle" onclick="if(event.target===this) closeDeleteModal()">
+    <div class="ls-modal-card is-danger">
+      <div class="ls-modal-head">
+        <h3 id="deleteModalTitle" class="ls-modal-title danger">
+          <span class="ls-modal-badge danger" aria-hidden="true">
+            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+          </span>
           <span>Delete Project</span>
         </h3>
-        <button onclick="closeDeleteModal()" class="text-gray-400 hover:text-white text-lg font-bold p-1 cursor-pointer">&times;</button>
+        <button onclick="closeDeleteModal()" class="ls-btn ls-btn-icon-sm" style="font-size:18px; color:var(--text-muted);" aria-label="Close delete modal">&times;</button>
       </div>
       <input type="hidden" id="deleteTargetProjectId" value="" />
       <div>
-        <p class="text-xs text-gray-300">Are you sure you want to permanently delete <strong id="deleteProjectNameDisplay" class="text-white"></strong>?</p>
-        <p class="text-xs text-red-400/90 mt-2 bg-red-500/10 border border-red-500/20 p-2.5 rounded-lg leading-relaxed">
+        <p style="margin:0; font-size:13px; color:var(--text-secondary);">Are you sure you want to permanently delete <strong id="deleteProjectNameDisplay" style="color:var(--text-primary);"></strong>?</p>
+        <p class="ls-danger-note">
           Warning: All files (.tex, references.bib, compiled PDF, figures) in this project directory will be permanently removed.
         </p>
       </div>
-      <div class="flex items-center justify-end space-x-2.5 pt-2">
-        <button onclick="closeDeleteModal()" class="px-4 py-2 text-xs font-medium text-gray-300 hover:text-white hover:bg-[#24273a] rounded-lg transition cursor-pointer">Cancel</button>
-        <button onclick="submitDeleteProject()" id="submitDeleteBtn" class="px-4 py-2 text-xs font-semibold bg-red-600 hover:bg-red-500 text-white rounded-lg transition shadow-sm cursor-pointer active:scale-95">Delete Permanently</button>
+      <div class="ls-modal-foot">
+        <button onclick="closeDeleteModal()" class="ls-btn ls-btn-ghost ls-btn-lg">Cancel</button>
+        <button onclick="submitDeleteProject()" id="submitDeleteBtn" class="ls-btn ls-btn-danger ls-btn-lg">Delete Permanently</button>
       </div>
     </div>
   </div>
 
   <!-- MODAL 3: New Project Modal -->
-  <div id="newProjectModal" class="fixed inset-0 bg-black/75 backdrop-blur-xs z-50 hidden items-center justify-center p-4">
-    <div class="bg-[#181825] border border-[#313244] rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-5">
-      <div class="flex items-center justify-between">
-        <h3 class="text-base font-bold text-white flex items-center gap-2">
-          <svg class="w-4 h-4 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+  <div id="newProjectModal" class="ls-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="newProjectModalTitle" onclick="if(event.target===this) closeNewProjectModal()">
+    <div class="ls-modal-card">
+      <div class="ls-modal-head">
+        <h3 id="newProjectModalTitle" class="ls-modal-title">
+          <span class="ls-modal-badge" aria-hidden="true">
+            <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
+          </span>
           <span>Create New Project</span>
         </h3>
-        <button onclick="closeNewProjectModal()" class="text-gray-400 hover:text-white text-lg font-bold p-1 cursor-pointer">&times;</button>
+        <button onclick="closeNewProjectModal()" class="ls-btn ls-btn-icon-sm" style="font-size:18px; color:var(--text-muted);" aria-label="Close new project modal">&times;</button>
       </div>
-      <div class="space-y-4">
+      <div style="display:flex; flex-direction:column; gap:14px;">
         <div>
-          <label class="block text-xs font-semibold text-gray-300 mb-1.5">Project Name</label>
-          <input type="text" id="newProjName" placeholder="e.g. LLM Inference Benchmark" class="w-full bg-[#11111b] border border-[#363a4f] rounded-lg px-3.5 py-2 text-xs text-white focus:border-blue-500 outline-none font-medium" />
+          <label for="newProjName" class="ls-label">Project Name</label>
+          <input type="text" id="newProjName" placeholder="e.g. LLM Inference Benchmark" class="ls-input" onkeydown="if(event.key==='Enter') submitNewProject()" />
         </div>
         <div>
-          <label class="block text-xs font-semibold text-gray-300 mb-1.5">LaTeX Document Template</label>
-          <select id="newProjTemplate" class="w-full bg-[#11111b] border border-[#363a4f] rounded-lg px-3 py-2 text-xs text-white focus:border-blue-500 outline-none">
+          <label for="newProjTemplate" class="ls-label">LaTeX Document Template</label>
+          <select id="newProjTemplate" class="ls-input ls-select">
             <option value="ieee">IEEE Transactions (2-column journal/conference)</option>
             <option value="report">Academic Technical Report / Preprint</option>
             <option value="blank">Minimal Blank Document</option>
           </select>
         </div>
       </div>
-      <div class="flex items-center justify-end space-x-2.5 pt-2">
-        <button onclick="closeNewProjectModal()" class="px-4 py-2 text-xs font-medium text-gray-300 hover:text-white hover:bg-[#24273a] rounded-lg transition cursor-pointer">Cancel</button>
-        <button onclick="submitNewProject()" id="submitNewProjBtn" class="px-4 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition shadow-sm cursor-pointer active:scale-95">Create &amp; Open</button>
+      <div class="ls-modal-foot">
+        <button onclick="closeNewProjectModal()" class="ls-btn ls-btn-ghost ls-btn-lg">Cancel</button>
+        <button onclick="submitNewProject()" id="submitNewProjBtn" class="ls-btn ls-btn-primary ls-btn-lg">Create &amp; Open</button>
       </div>
     </div>
   </div>
@@ -651,6 +2288,7 @@ __PDF_JS_CORE__
     let pdfLoadGeneration = 0;
     let toastTimer = null;
     let highlightTimer = null;
+    let lastFocusedBeforeModal = null;
 
     let currentProjectId = __CURRENT_PROJ_ID__;
     let projectsList = __PROJECTS_LIST__;
@@ -687,35 +2325,106 @@ __PDF_JS_CORE__
         .replace(/'/g, '&#39;');
     }
 
+    /* =====================================================================
+       THEME SWITCHER (Dark / Light — Pure UI, persisted safely)
+       ===================================================================== */
+    function applyThemeUI(theme) {
+      document.documentElement.setAttribute('data-theme', theme);
+      const isDark = theme === 'dark';
+      document.querySelectorAll('.ls-theme-btn').forEach((btn) => {
+        btn.setAttribute('aria-pressed', String(isDark));
+        btn.setAttribute('title', isDark ? 'Switch to Light theme' : 'Switch to Dark theme');
+        btn.setAttribute('aria-label', isDark ? 'Switch to Light theme' : 'Switch to Dark theme');
+      });
+    }
+
+    function toggleTheme() {
+      const current = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+      const next = current === 'dark' ? 'light' : 'dark';
+      applyThemeUI(next);
+      try { window.localStorage.setItem('latexStudioTheme', next); } catch (e) {}
+    }
+
+    /* Accessible modal focus management */
+    function openModalEl(modalId, initialFocusId) {
+      const modal = document.getElementById(modalId);
+      if (!modal) return;
+      lastFocusedBeforeModal = document.activeElement;
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+      setTimeout(() => {
+        const el = initialFocusId ? document.getElementById(initialFocusId) : modal.querySelector('input, select, button');
+        if (el) el.focus();
+      }, 40);
+    }
+
+    function closeModalEl(modalId) {
+      const modal = document.getElementById(modalId);
+      if (!modal) return;
+      const wasOpen = !modal.classList.contains('hidden');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      if (wasOpen && lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === 'function') {
+        try { lastFocusedBeforeModal.focus(); } catch (e) {}
+        lastFocusedBeforeModal = null;
+      }
+    }
+
+    function trapModalFocus(e) {
+      if (e.key !== 'Tab') return;
+      const openModal = document.querySelector('.ls-modal-backdrop.flex');
+      if (!openModal) return;
+      const focusable = Array.from(openModal.querySelectorAll('button:not([disabled]), input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+        .filter((el) => el.offsetParent !== null);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+
+    function setStatusBadge(variant, text, pulse = false) {
+      const badge = document.getElementById('statusBadge');
+      const statusDot = document.getElementById('statusDot');
+      const statusText = document.getElementById('statusText');
+      if (statusText) statusText.innerText = text;
+      if (badge) {
+        badge.className = 'ls-status' + (variant ? ` ls-status-${variant}` : '');
+      }
+      if (statusDot) {
+        const dotMap = { info: 'ls-dot-info', warning: 'ls-dot-warning', danger: 'ls-dot-danger' };
+        statusDot.className = `ls-dot ${dotMap[variant] || 'ls-dot-success'}${pulse ? ' ls-pulse' : ''}`;
+      }
+    }
+
     function setBackendConnectionState(online, healthData = null) {
       backendOnline = online;
       const dot = document.getElementById('dashBackendDot');
       const lbl = document.getElementById('dashBackendLabel');
       const rootLbl = document.getElementById('dashProjectsRootLabel');
       const statusText = document.getElementById('statusText');
-      const statusDot = document.getElementById('statusDot');
-      const badge = document.getElementById('statusBadge');
 
       if (online) {
         let portStr = '';
         try { portStr = new URL(API_BASE).port || ''; } catch (e) {}
-        if (dot) dot.className = "w-2 h-2 rounded-full bg-emerald-400 animate-pulse";
+        if (dot) dot.className = "ls-dot ls-dot-success";
         if (lbl) lbl.innerText = portStr ? `Backend Active (Port ${portStr})` : "Backend Connected";
         if (healthData && healthData.projects_dir && rootLbl) {
           rootLbl.innerText = healthData.projects_dir;
         }
         if (statusText && (statusText.innerText === "Backend Offline" || statusText.innerText === "Offline Preview")) {
-          statusText.innerText = "Ready";
-          if (statusDot) statusDot.className = "w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse";
-          if (badge) badge.className = "flex items-center space-x-1 text-[11px] text-emerald-400 bg-emerald-500/10 px-2 py-1 rounded-full border border-emerald-500/20 whitespace-nowrap shrink-0";
+          setStatusBadge('', 'Ready', false);
         }
       } else {
-        if (dot) dot.className = "w-2 h-2 rounded-full bg-amber-400";
+        if (dot) dot.className = "ls-dot ls-dot-warning";
         if (lbl) lbl.innerText = "Backend Offline (Static View)";
         if (statusText && statusText.innerText === "Ready" && currentPdfBase64) {
-          statusText.innerText = "Offline Preview";
-          if (statusDot) statusDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400";
-          if (badge) badge.className = "flex items-center space-x-1 text-[11px] text-amber-400 bg-amber-500/10 px-2 py-1 rounded-full border border-amber-500/20 whitespace-nowrap shrink-0";
+          setStatusBadge('warning', 'Offline Preview', false);
         }
       }
     }
@@ -795,12 +2504,23 @@ __PDF_JS_CORE__
         const isActive = fname === activeFile;
         const isDirty = !!dirtyFiles[fname];
         const shortName = fname.split('/').pop();
-        const cls = isActive
-          ? 'px-2.5 py-1 bg-[#181825] text-blue-400 font-mono text-[11px] font-semibold rounded-t-md border-t-2 border-blue-500 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0'
-          : 'px-2.5 py-1 text-gray-400 hover:text-gray-200 font-mono text-[11px] rounded-t-md flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0';
-        const dirtyDot = isDirty ? '<span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" title="Unsaved local edits"></span>' : '';
-        return `<button data-filename="${escapeHtml(fname)}" onclick="switchTab(this.dataset.filename)" class="${cls}" title="${escapeHtml(fname)}"><span>${escapeHtml(shortName)}</span>${dirtyDot}</button>`;
+        const isBib = fname.endsWith('.bib');
+        const iconSvg = isBib
+          ? '<svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="opacity:0.8; flex-shrink:0;" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 19.5A2.5 2.5 0 016.5 17H20M4 4.5A2.5 2.5 0 016.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15z"/></svg>'
+          : '<svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="opacity:0.8; flex-shrink:0;" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>';
+        const dirtyDot = isDirty ? '<span class="ls-dot ls-dot-warning" style="width:6px; height:6px;" title="Unsaved local edits" aria-label="unsaved edits"></span>' : '';
+        return `<button role="tab" aria-selected="${isActive}" data-filename="${escapeHtml(fname)}" onclick="switchTab(this.dataset.filename)" class="ls-tab${isActive ? ' is-active' : ''}" title="${escapeHtml(fname)}">${iconSvg}<span>${escapeHtml(shortName)}</span>${dirtyDot}</button>`;
       }).join('');
+    }
+
+    function setSyncFooter(text, isWarn = false) {
+      const footer = document.getElementById('syncFooterStatus');
+      if (!footer) return;
+      footer.className = 'ls-sync-text' + (isWarn ? ' is-warn' : '');
+      const icon = isWarn
+        ? '<svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>'
+        : '<svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>';
+      footer.innerHTML = `${icon}<span>${escapeHtml(text)}</span>`;
     }
 
     function showConflictBanner(filename, msg) {
@@ -814,11 +2534,7 @@ __PDF_JS_CORE__
       const txt = document.getElementById('conflictBannerText');
       if (txt) txt.innerText = msg || `${filename} was updated on disk. Auto-compile is paused to prevent overwriting external edits.`;
       if (banner) banner.classList.remove('hidden');
-      const footer = document.getElementById('syncFooterStatus');
-      if (footer) {
-        footer.className = "text-amber-400 flex items-center gap-1 font-sans whitespace-nowrap truncate";
-        footer.innerText = "Conflict: Disk Changed";
-      }
+      setSyncFooter("Conflict: Disk Changed", true);
     }
 
     function dismissConflictBanner() {
@@ -910,11 +2626,7 @@ __PDF_JS_CORE__
           await renderPdfFromBase64(currentPdfBase64, true);
         }
 
-        const footer = document.getElementById('syncFooterStatus');
-        if (footer) {
-          footer.className = "text-emerald-400 flex items-center gap-1 font-sans whitespace-nowrap truncate";
-          footer.innerText = "Synced from Disk";
-        }
+        setSyncFooter("Synced from Disk", false);
         if (filesChanged.length > 0) {
           showToast("Synced Latest Disk Changes", filesChanged.join(', '), false);
         }
@@ -926,6 +2638,9 @@ __PDF_JS_CORE__
     }
 
     async function init() {
+      // Sync theme button aria states with pre-paint theme attribute
+      applyThemeUI(document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark');
+
       // 1. Initialise editor, tabs & embedded PDF immediately
       renderEditorTabs();
       document.getElementById('latexCode').value = fileContents[activeFile] || '';
@@ -988,12 +2703,17 @@ __PDF_JS_CORE__
 
       document.addEventListener('click', (e) => {
         const menu = document.getElementById('projectSwitcherMenu');
+        const btn = document.getElementById('projectSwitcherBtn');
         if (menu && !menu.classList.contains('hidden')) {
-          if (!menu.parentElement.contains(e.target)) menu.classList.add('hidden');
+          if (!menu.parentElement.contains(e.target)) {
+            menu.classList.add('hidden');
+            if (btn) btn.setAttribute('aria-expanded', 'false');
+          }
         }
       });
 
       document.addEventListener('keydown', (e) => {
+        trapModalFocus(e);
         if ((e.ctrlKey || e.metaKey) && (e.key === 'Enter' || e.key === 's')) {
           e.preventDefault();
           if (currentView === 'studio') triggerCompile(false);
@@ -1004,7 +2724,9 @@ __PDF_JS_CORE__
           closeNewProjectModal();
           dismissErrorDrawer();
           const menu = document.getElementById('projectSwitcherMenu');
+          const btn = document.getElementById('projectSwitcherBtn');
           if (menu) menu.classList.add('hidden');
+          if (btn) btn.setAttribute('aria-expanded', 'false');
         }
       });
 
@@ -1052,14 +2774,15 @@ __PDF_JS_CORE__
       const dot = document.getElementById('autoCompileDot');
       const label = document.getElementById('autoCompileLabel');
 
+      btn.setAttribute('aria-pressed', String(autoCompileEnabled));
       if (autoCompileEnabled) {
-        btn.className = "flex items-center space-x-1 text-[11px] bg-[#24273a] hover:bg-[#313244] text-emerald-400 px-2 py-1 rounded-lg border border-emerald-500/30 transition font-medium cursor-pointer active:scale-95 whitespace-nowrap shrink-0";
-        dot.className = "w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse";
+        btn.className = "ls-live-toggle";
+        dot.className = "ls-dot ls-dot-success";
         label.innerText = "Live: ON";
         if (dirtyFiles[activeFile] && !conflictPaused) scheduleAutoCompile();
       } else {
-        btn.className = "flex items-center space-x-1 text-[11px] bg-[#1f202e] hover:bg-[#28293d] text-gray-400 px-2 py-1 rounded-lg border border-gray-700 transition font-medium cursor-pointer active:scale-95 whitespace-nowrap shrink-0";
-        dot.className = "w-1.5 h-1.5 rounded-full bg-gray-500";
+        btn.className = "ls-live-toggle is-off";
+        dot.className = "ls-dot ls-dot-muted";
         label.innerText = "Live: OFF";
       }
     }
@@ -1104,9 +2827,10 @@ __PDF_JS_CORE__
       currentView = 'dashboard';
       document.getElementById('studioView').classList.add('hidden');
       document.getElementById('projectsDashboardView').classList.remove('hidden');
-      document.getElementById('projectsDashboardView').classList.add('flex');
       const menu = document.getElementById('projectSwitcherMenu');
+      const btn = document.getElementById('projectSwitcherBtn');
       if (menu) menu.classList.add('hidden');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
 
       try {
         const url = new URL(window.location);
@@ -1128,7 +2852,6 @@ __PDF_JS_CORE__
     async function switchToStudioView(projId) {
       currentView = 'studio';
       document.getElementById('projectsDashboardView').classList.add('hidden');
-      document.getElementById('projectsDashboardView').classList.remove('flex');
       document.getElementById('studioView').classList.remove('hidden');
 
       if (projId && projId.toLowerCase() !== String(currentProjectId).toLowerCase()) {
@@ -1160,27 +2883,30 @@ __PDF_JS_CORE__
     function toggleProjectSwitcher(e) {
       if (e) e.stopPropagation();
       const menu = document.getElementById('projectSwitcherMenu');
+      const btn = document.getElementById('projectSwitcherBtn');
       if (!menu) return;
       renderProjectSwitcherList();
+      const willOpen = menu.classList.contains('hidden');
       menu.classList.toggle('hidden');
+      if (btn) btn.setAttribute('aria-expanded', String(willOpen));
     }
 
     function renderProjectSwitcherList() {
       const container = document.getElementById('projectSwitcherList');
       if (!container) return;
       if (!projectsList || projectsList.length === 0) {
-        container.innerHTML = '<div class="px-3 py-3 text-[11px] text-gray-500 text-center">No projects discovered yet.</div>';
+        container.innerHTML = '<div style="padding:14px; font-size:11.5px; color:var(--text-muted); text-align:center;">No projects discovered yet.</div>';
         return;
       }
       container.innerHTML = projectsList.map(p => {
         const active = p.id.toLowerCase() === String(currentProjectId).toLowerCase();
         return `
-          <button data-proj-id="${escapeHtml(p.id)}" onclick="selectFromSwitcher(this.dataset.projId)" class="w-full text-left px-3 py-2 hover:bg-[#24273a] transition flex items-center justify-between gap-2 cursor-pointer ${active ? 'bg-blue-600/15 border-l-2 border-blue-500' : ''}">
-            <div class="min-w-0">
-              <div class="text-xs font-medium ${active ? 'text-blue-300' : 'text-gray-200'} truncate">${escapeHtml(p.name)}</div>
-              <div class="text-[10px] font-mono text-gray-500 truncate">${p.workspace ? escapeHtml(p.workspace) + ' / ' : ''}${escapeHtml(p.id)}</div>
+          <button role="menuitem" data-proj-id="${escapeHtml(p.id)}" onclick="selectFromSwitcher(this.dataset.projId)" class="ls-switcher-item${active ? ' is-active' : ''}">
+            <div style="min-width:0; flex:1;">
+              <div class="ls-switcher-item-name">${escapeHtml(p.name)}</div>
+              <div class="ls-switcher-item-meta">${p.workspace ? escapeHtml(p.workspace) + ' / ' : ''}${escapeHtml(p.id)}</div>
             </div>
-            <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#11111b] text-gray-400 border border-[#28283d] shrink-0">${p.page_count || 0}p</span>
+            <span class="ls-page-pill">${p.page_count || 0}p</span>
           </button>
         `;
       }).join('');
@@ -1188,7 +2914,9 @@ __PDF_JS_CORE__
 
     async function selectFromSwitcher(projId) {
       const menu = document.getElementById('projectSwitcherMenu');
+      const btn = document.getElementById('projectSwitcherBtn');
       if (menu) menu.classList.add('hidden');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
       await switchToStudioView(projId);
     }
 
@@ -1207,51 +2935,49 @@ __PDF_JS_CORE__
 
       emptyState.classList.add('hidden');
       tbody.innerHTML = list.map(p => `
-        <tr class="hover:bg-[#1e1e2e]/70 transition group">
-          <td class="py-3 px-4">
-            <div class="flex items-center space-x-2.5">
-              <div class="w-7 h-7 rounded-lg bg-blue-500/10 text-blue-400 border border-blue-500/20 flex items-center justify-center shrink-0">
-                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+        <tr>
+          <td>
+            <div style="display:flex; align-items:center; gap:11px;">
+              <div class="ls-proj-icon" aria-hidden="true">
+                <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
               </div>
-              <div class="min-w-0">
-                <button data-proj-id="${escapeHtml(p.id)}" onclick="switchToStudioView(this.dataset.projId)" class="text-left font-semibold text-white text-xs hover:text-blue-400 transition cursor-pointer group-hover:underline block truncate max-w-[280px]">
+              <div style="min-width:0;">
+                <button data-proj-id="${escapeHtml(p.id)}" onclick="switchToStudioView(this.dataset.projId)" class="ls-proj-name-btn">
                   ${escapeHtml(p.name)}
                 </button>
-                <div class="text-[10px] text-gray-500 font-mono truncate max-w-[280px]">${p.workspace ? escapeHtml(p.workspace) + ' / ' : ''}${escapeHtml(p.id)}</div>
+                <div class="ls-proj-path">${p.workspace ? escapeHtml(p.workspace) + ' / ' : ''}${escapeHtml(p.id)}</div>
               </div>
             </div>
           </td>
-          <td class="py-3 px-3">
-            <span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-[#24273a] text-gray-300 border border-[#363a4f]">
-              ${escapeHtml(p.doc_class || 'article')}
-            </span>
+          <td>
+            <span class="ls-class-badge">${escapeHtml(p.doc_class || 'article')}</span>
           </td>
-          <td class="py-3 px-3">
+          <td>
             ${p.has_pdf
-              ? `<span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 whitespace-nowrap">&#10003; ${p.page_count} ${p.page_count === 1 ? 'page' : 'pages'}</span>`
-              : `<span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium text-amber-400 bg-amber-500/10 border border-amber-500/20 whitespace-nowrap">Not compiled</span>`
+              ? `<span class="ls-state-pill compiled">&#10003; ${p.page_count} ${p.page_count === 1 ? 'page' : 'pages'}</span>`
+              : `<span class="ls-state-pill pending">Not compiled</span>`
             }
           </td>
-          <td class="py-3 px-3 text-gray-400 text-[11px] whitespace-nowrap">
+          <td style="color:var(--text-secondary); font-size:12px; white-space:nowrap;">
             ${escapeHtml(p.updated_at_str || 'Recently')}
           </td>
-          <td class="py-3 px-4 text-right whitespace-nowrap">
-            <div class="flex items-center justify-end space-x-1">
-              <button data-proj-id="${escapeHtml(p.id)}" onclick="switchToStudioView(this.dataset.projId)" class="px-2 py-1 text-[11px] font-semibold bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white rounded-md transition cursor-pointer active:scale-95" title="Open in Studio Editor">Open</button>
-              <button data-proj-id="${escapeHtml(p.id)}" data-proj-name="${escapeHtml(p.name)}" onclick="openRenameModal(this.dataset.projId, this.dataset.projName)" class="p-1.5 hover:bg-[#28283d] text-gray-400 hover:text-white rounded-md transition cursor-pointer" title="Rename project">
-                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
+          <td style="text-align:right; white-space:nowrap;">
+            <div class="ls-action-row">
+              <button data-proj-id="${escapeHtml(p.id)}" onclick="switchToStudioView(this.dataset.projId)" class="ls-btn ls-btn-soft-brand ls-btn-sm" title="Open in Studio Editor" style="margin-right:4px;">Open</button>
+              <button data-proj-id="${escapeHtml(p.id)}" data-proj-name="${escapeHtml(p.name)}" onclick="openRenameModal(this.dataset.projId, this.dataset.projName)" class="ls-row-icon-btn" title="Rename project" aria-label="Rename ${escapeHtml(p.name)}">
+                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
               </button>
-              <button data-proj-id="${escapeHtml(p.id)}" onclick="duplicateProject(this.dataset.projId)" class="p-1.5 hover:bg-[#28283d] text-gray-400 hover:text-blue-400 rounded-md transition cursor-pointer" title="Duplicate project">
-                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+              <button data-proj-id="${escapeHtml(p.id)}" onclick="duplicateProject(this.dataset.projId)" class="ls-row-icon-btn hover-brand" title="Duplicate project" aria-label="Duplicate ${escapeHtml(p.name)}">
+                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
               </button>
-              <button data-proj-id="${escapeHtml(p.id)}" onclick="exportDownloadsForProj(this.dataset.projId, 'pdf')" class="p-1.5 hover:bg-emerald-500/20 text-gray-400 hover:text-emerald-400 rounded-md transition cursor-pointer" title="Download PDF">
-                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+              <button data-proj-id="${escapeHtml(p.id)}" onclick="exportDownloadsForProj(this.dataset.projId, 'pdf')" class="ls-row-icon-btn hover-brand" title="Download PDF" aria-label="Download PDF for ${escapeHtml(p.name)}">
+                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
               </button>
-              <button data-proj-id="${escapeHtml(p.id)}" onclick="exportDownloadsForProj(this.dataset.projId, 'zip')" class="p-1.5 hover:bg-purple-500/20 text-gray-400 hover:text-purple-400 rounded-md transition cursor-pointer" title="Download Overleaf ZIP">
-                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"/></svg>
+              <button data-proj-id="${escapeHtml(p.id)}" onclick="exportDownloadsForProj(this.dataset.projId, 'zip')" class="ls-row-icon-btn hover-brand" title="Download Overleaf ZIP" aria-label="Download Overleaf ZIP for ${escapeHtml(p.name)}">
+                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"/></svg>
               </button>
-              <button data-proj-id="${escapeHtml(p.id)}" data-proj-name="${escapeHtml(p.name)}" onclick="openDeleteModal(this.dataset.projId, this.dataset.projName)" class="p-1.5 hover:bg-red-500/20 text-gray-400 hover:text-red-400 rounded-md transition cursor-pointer" title="Delete project">
-                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+              <button data-proj-id="${escapeHtml(p.id)}" data-proj-name="${escapeHtml(p.name)}" onclick="openDeleteModal(this.dataset.projId, this.dataset.projName)" class="ls-row-icon-btn hover-danger" title="Delete project" aria-label="Delete ${escapeHtml(p.name)}">
+                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
               </button>
             </div>
           </td>
@@ -1283,14 +3009,11 @@ __PDF_JS_CORE__
     function openRenameModal(projId, currentName) {
       document.getElementById('renameTargetProjectId').value = projId;
       document.getElementById('renameProjectInput').value = currentName || projId;
-      document.getElementById('renameModal').classList.remove('hidden');
-      document.getElementById('renameModal').classList.add('flex');
-      setTimeout(() => document.getElementById('renameProjectInput').focus(), 50);
+      openModalEl('renameModal', 'renameProjectInput');
     }
 
     function closeRenameModal() {
-      document.getElementById('renameModal').classList.add('hidden');
-      document.getElementById('renameModal').classList.remove('flex');
+      closeModalEl('renameModal');
     }
 
     async function submitRenameProject() {
@@ -1327,13 +3050,11 @@ __PDF_JS_CORE__
     function openDeleteModal(projId, name) {
       document.getElementById('deleteTargetProjectId').value = projId;
       document.getElementById('deleteProjectNameDisplay').innerText = `"${name || projId}"`;
-      document.getElementById('deleteModal').classList.remove('hidden');
-      document.getElementById('deleteModal').classList.add('flex');
+      openModalEl('deleteModal', 'submitDeleteBtn');
     }
 
     function closeDeleteModal() {
-      document.getElementById('deleteModal').classList.add('hidden');
-      document.getElementById('deleteModal').classList.remove('flex');
+      closeModalEl('deleteModal');
     }
 
     async function submitDeleteProject() {
@@ -1393,12 +3114,12 @@ __PDF_JS_CORE__
           try { await currentPdfDoc.destroy(); } catch (e) {}
           currentPdfDoc = null;
         }
-        viewport.innerHTML = '<div class="text-gray-400 text-xs py-14">No compiled PDF found. Click Recompile.</div>';
+        viewport.innerHTML = '<div class="ls-pdf-msg">No compiled PDF found. Click <strong>Recompile</strong> to generate the preview.</div>';
         return;
       }
 
       if (typeof pdfjsLib === 'undefined') {
-        viewport.innerHTML = '<div class="text-amber-400 text-xs py-14">PDF engine initializing, please wait...</div>';
+        viewport.innerHTML = '<div class="ls-pdf-msg warn">PDF engine initializing, please wait...</div>';
         setTimeout(() => {
           if (loadGen === pdfLoadGeneration) renderPdfFromBase64(b64Data, preserveScroll);
         }, 150);
@@ -1445,7 +3166,7 @@ __PDF_JS_CORE__
       } catch (err) {
         if (loadGen !== pdfLoadGeneration) return;
         console.error("PDF.js render error:", err);
-        viewport.innerHTML = `<div class="text-red-400 text-xs py-14">Error loading PDF preview: ${escapeHtml(err.message)}</div>`;
+        viewport.innerHTML = `<div class="ls-pdf-msg err">Error loading PDF preview: ${escapeHtml(err.message)}</div>`;
       }
     }
 
@@ -1550,15 +3271,15 @@ __PDF_JS_CORE__
         const frag = document.createDocumentFragment();
         for (let i = 1; i <= numPages; i++) {
           const pageDiv = document.createElement('div');
-          pageDiv.className = 'pdf-page-container flex flex-col items-center mb-6';
+          pageDiv.className = 'pdf-page-container';
           pageDiv.id = `page-container-${i}`;
           pageDiv.dataset.pageNum = String(i);
           pageDiv.innerHTML = `
-            <div class="page-wrapper relative a4-sheet-shadow rounded-xs bg-white overflow-hidden select-text" style="width: ${targetWidth}px; height: ${estHeight}px;">
-              <canvas class="pdf-canvas block w-full"></canvas>
+            <div class="page-wrapper a4-sheet-shadow select-text" style="position:relative; background:#ffffff; overflow:hidden; width:${targetWidth}px; height:${estHeight}px;">
+              <canvas class="pdf-canvas" style="display:block; width:100%;"></canvas>
               <div class="textLayer select-text"></div>
             </div>
-            <div class="text-[10px] text-gray-400 mt-2 font-mono select-none">Page ${i} of ${numPages}</div>
+            <div class="ls-page-caption">Page ${i} of ${numPages}</div>
           `;
           frag.appendChild(pageDiv);
         }
@@ -1666,7 +3387,7 @@ __PDF_JS_CORE__
     }
 
     /* OVERLEAF-STYLE INVERSE SEARCH: PDF double-click -> Source file, line & word highlight */
-    const LINE_HEIGHT_PX = 19;
+    const LINE_HEIGHT_PX = 20;
     const EDITOR_PAD_PX = 12;
 
     function normalizePdfText(str) {
@@ -1884,8 +3605,8 @@ __PDF_JS_CORE__
 
       // Scroll horizontally only when matched column lies outside current view
       if (match.colStart > 0) {
-        const estX = Math.max(0, match.colStart * 7.2 - textarea.clientWidth * 0.35);
-        textarea.scrollLeft = match.colStart * 7.2 > textarea.clientWidth * 0.75 ? estX : 0;
+        const estX = Math.max(0, match.colStart * 7.5 - textarea.clientWidth * 0.35);
+        textarea.scrollLeft = match.colStart * 7.5 > textarea.clientWidth * 0.75 ? estX : 0;
       } else {
         textarea.scrollLeft = 0;
       }
@@ -1897,11 +3618,7 @@ __PDF_JS_CORE__
       } catch (e) {}
       syncScroll();
 
-      const footer = document.getElementById('syncFooterStatus');
-      if (footer) {
-        footer.className = "text-amber-300 flex items-center gap-1 font-sans whitespace-nowrap truncate";
-        footer.innerText = `Jumped: ${match.file}:${targetIdx + 1} (${match.source})`;
-      }
+      setSyncFooter(`Jumped: ${match.file}:${targetIdx + 1} (${match.source})`, true);
     }
 
     function extractPdfDoubleClickContext(e) {
@@ -1998,17 +3715,12 @@ __PDF_JS_CORE__
       pendingCompile = false;
 
       const btn = document.getElementById('recompileBtn');
-      const badge = document.getElementById('statusBadge');
-      const statusDot = document.getElementById('statusDot');
-      const statusText = document.getElementById('statusText');
       const timeReadout = document.getElementById('compileTime');
       const progressLine = document.getElementById('compileProgressLine');
       const livePill = document.getElementById('liveCompilingPill');
 
       btn.disabled = true;
-      statusText.innerText = "Compiling...";
-      if (statusDot) statusDot.className = "w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse";
-      badge.className = "flex items-center space-x-1 text-[11px] text-blue-400 bg-blue-500/10 px-2 py-1 rounded-full border border-blue-500/20 whitespace-nowrap shrink-0";
+      setStatusBadge('info', 'Compiling...', true);
       progressLine.classList.remove('hidden');
       livePill.classList.remove('hidden');
       livePill.classList.add('flex');
@@ -2047,16 +3759,13 @@ __PDF_JS_CORE__
         setBackendConnectionState(true);
 
         if (res.status === 409 || data.conflict) {
-          statusText.innerText = "Disk Conflict";
-          if (statusDot) statusDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400";
-          badge.className = "flex items-center space-x-1 text-[11px] text-amber-400 bg-amber-500/10 px-2 py-1 rounded-full border border-amber-500/20 whitespace-nowrap shrink-0";
+          setStatusBadge('warning', 'Disk Conflict', false);
           showConflictBanner(data.filename || compiledFile, data.error);
           return;
         }
 
         if (!res.ok) {
-          statusText.innerText = "Server Error";
-          badge.className = "flex items-center space-x-1 text-[11px] text-red-400 bg-red-500/10 px-2 py-1 rounded-full border border-red-500/20 whitespace-nowrap shrink-0";
+          setStatusBadge('danger', 'Server Error', false);
           showErrorDrawer(data.detail || data.error || `HTTP ${res.status}`);
           return;
         }
@@ -2075,29 +3784,19 @@ __PDF_JS_CORE__
           currentPdfHash = data.pdf_hash || currentPdfHash;
           await renderPdfFromBase64(currentPdfBase64, true);
           timeReadout.innerHTML = `&#10003; ${data.compile_time}s`;
-          statusText.innerText = "Compiled";
-          if (statusDot) statusDot.className = "w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse";
-          badge.className = "flex items-center space-x-1 text-[11px] text-emerald-400 bg-emerald-500/10 px-2 py-1 rounded-full border border-emerald-500/20 whitespace-nowrap shrink-0";
+          setStatusBadge('', 'Compiled', false);
           dismissErrorDrawer();
           dismissConflictBanner();
           conflictPaused = false;
-          const footer = document.getElementById('syncFooterStatus');
-          if (footer) {
-            footer.className = "text-emerald-400 flex items-center gap-1 font-sans whitespace-nowrap truncate";
-            footer.innerText = "Disk-Sync Active";
-          }
+          setSyncFooter("Disk-Sync Active", false);
         } else {
-          statusText.innerText = "Syntax Notice";
-          if (statusDot) statusDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400";
-          badge.className = "flex items-center space-x-1 text-[11px] text-amber-400 bg-amber-500/10 px-2 py-1 rounded-full border border-amber-500/20 whitespace-nowrap shrink-0";
+          setStatusBadge('warning', 'Syntax Notice', false);
           showErrorDrawer(data.error);
         }
       } catch (err) {
         console.error("Local API compile error:", err);
         setBackendConnectionState(false);
-        statusText.innerText = "Backend Offline";
-        if (statusDot) statusDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400";
-        badge.className = "flex items-center space-x-1 text-[11px] text-amber-400 bg-amber-500/10 px-2 py-1 rounded-full border border-amber-500/20 whitespace-nowrap shrink-0";
+        setStatusBadge('warning', 'Backend Offline', false);
       } finally {
         isCompiling = false;
         btn.disabled = false;
@@ -2189,13 +3888,11 @@ __PDF_JS_CORE__
         else btn.classList.add('hidden');
       }
 
-      toast.classList.remove('translate-y-[-140px]', 'opacity-0', 'pointer-events-none');
-      toast.classList.add('translate-y-0', 'opacity-100');
+      toast.classList.add('is-visible');
 
       if (toastTimer) clearTimeout(toastTimer);
       toastTimer = setTimeout(() => {
-        toast.classList.add('translate-y-[-140px]', 'opacity-0', 'pointer-events-none');
-        toast.classList.remove('translate-y-0', 'opacity-100');
+        toast.classList.remove('is-visible');
       }, 5000);
     }
 
@@ -2257,28 +3954,21 @@ __PDF_JS_CORE__
         await renderPdfFromBase64(currentPdfBase64, false);
 
         setBackendConnectionState(true);
-        if (statusText) statusText.innerText = "Ready";
-        const footer = document.getElementById('syncFooterStatus');
-        if (footer) {
-          footer.className = "text-emerald-400 flex items-center gap-1 font-sans whitespace-nowrap truncate";
-          footer.innerText = "Disk-Sync Active";
-        }
+        setStatusBadge('', 'Ready', false);
+        setSyncFooter("Disk-Sync Active", false);
       } catch (err) {
         console.warn("Could not fetch live project:", err);
         setBackendConnectionState(false);
-        if (statusText) statusText.innerText = currentPdfBase64 ? "Offline Preview" : "Backend Offline";
+        setStatusBadge('warning', currentPdfBase64 ? "Offline Preview" : "Backend Offline", false);
       }
     }
 
     function openNewProjectModal() {
-      document.getElementById('newProjectModal').classList.remove('hidden');
-      document.getElementById('newProjectModal').classList.add('flex');
-      setTimeout(() => document.getElementById('newProjName').focus(), 50);
+      openModalEl('newProjectModal', 'newProjName');
     }
 
     function closeNewProjectModal() {
-      document.getElementById('newProjectModal').classList.add('hidden');
-      document.getElementById('newProjectModal').classList.remove('flex');
+      closeModalEl('newProjectModal');
     }
 
     async function submitNewProject() {
