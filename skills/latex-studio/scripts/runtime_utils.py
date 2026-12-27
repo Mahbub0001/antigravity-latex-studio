@@ -83,6 +83,225 @@ def get_tectonic_version(tectonic_bin: Optional[str] = None) -> str:
     return _TECTONIC_VERSION_CACHE
 
 
+_BENGALI_CHAR_RE = re.compile(r"[\u0980-\u09FF\u0964\u0965]")
+_BENGALI_SETUP_RE = re.compile(
+    r"\\(?:usepackage(?:\[[^\]]*\])?\{[^}]*\b(?:fontspec|ucharclasses|polyglossia|bangla|bengali)\b[^}]*\}|"
+    r"setmainfont|newfontfamily\s*\\?bengali|XeTeXinterchartokenstate)|"
+    r"Script\s*=\s*Bengali|script\s*=\s*(?:beng|bng2)",
+    re.IGNORECASE,
+)
+_BEGIN_DOC_RE = re.compile(r"^([^\n%]*?)(\\begin\{document\})", re.MULTILINE)
+_BENGALI_FONT_CACHE: Optional[Tuple[str, str, Optional[str]]] = None
+_BENGALI_FONT_CHECKED = False
+
+_PREFERRED_BENGALI_FONTS: List[Tuple[str, str, Optional[str], Tuple[str, ...]]] = [
+    ("Noto Serif Bengali", "bng2", "Noto Serif Bengali Bold", ("notoserifbengali",)),
+    ("Kalpurush", "beng", None, ("kalpurush.ttf",)),
+    ("SolaimanLipi", "beng", None, ("solaimanlipi",)),
+    ("Nirmala UI", "bng2", "Nirmala UI Bold", ("nirmala.ttc", "nirmala.ttf")),
+    ("Nirmala Text", "bng2", "Nirmala Text Bold", ("nirmala.ttc",)),
+    ("Kohinoor Bangla", "bng2", "Kohinoor Bangla Semibold", ("kohinoorbangla",)),
+    ("Bangla Sangam MN", "bng2", "Bangla Sangam MN Bold", ("banglasangammn",)),
+    ("Noto Sans Bengali", "bng2", "Noto Sans Bengali Bold", ("notosansbengali",)),
+    ("Siyam Rupali", "beng", None, ("siyamrupali.ttf", "siyamrupali_1.ttf")),
+    ("Lohit Bengali", "beng", None, ("lohit",)),
+    ("FreeSerif", "beng", "FreeSerif Bold", ("freeserif",)),
+    ("Nikosh", "beng", None, ("nikosh.ttf",)),
+    ("Mukti Narrow", "beng", None, ("muktinarrow.ttf",)),
+]
+
+
+def detect_system_bengali_font() -> Optional[Tuple[str, str, Optional[str]]]:
+    """Detects the best available Unicode Bengali OpenType font on the host OS.
+    Returns (family_name, ot_script_tag, optional_bold_family_name)."""
+    global _BENGALI_FONT_CACHE, _BENGALI_FONT_CHECKED
+    if _BENGALI_FONT_CHECKED:
+        return _BENGALI_FONT_CACHE
+    _BENGALI_FONT_CHECKED = True
+
+    installed_families = set()
+    fc_list = shutil.which("fc-list")
+    if fc_list:
+        try:
+            proc = subprocess.run(
+                [fc_list, ":lang=bn", "family"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            if proc.returncode == 0:
+                for line in (proc.stdout or "").splitlines():
+                    for part in line.split(","):
+                        name = part.strip()
+                        if name:
+                            installed_families.add(name.lower())
+        except Exception:
+            pass
+
+    font_files = []
+    font_dirs: List[Path] = []
+    if os.name == "nt":
+        font_dirs.extend([
+            Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts",
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "Windows" / "Fonts",
+        ])
+    elif sys.platform == "darwin":
+        font_dirs.extend([
+            Path("/System/Library/Fonts"),
+            Path("/Library/Fonts"),
+            Path.home() / "Library" / "Fonts",
+        ])
+    else:
+        font_dirs.extend([
+            Path("/usr/share/fonts"),
+            Path("/usr/local/share/fonts"),
+            Path.home() / ".local" / "share" / "fonts",
+        ])
+
+    for d in font_dirs:
+        if d.is_dir():
+            try:
+                if os.name == "nt":
+                    for entry in d.iterdir():
+                        font_files.append(entry.name.lower())
+                else:
+                    for entry in d.rglob("*"):
+                        if entry.suffix.lower() in (".ttf", ".otf", ".ttc"):
+                            font_files.append(entry.name.lower())
+            except Exception:
+                pass
+
+    for family, script_tag, bold_family, file_hints in _PREFERRED_BENGALI_FONTS:
+        fam_ok = family.lower() in installed_families
+        # Match Unicode font files explicitly (skip ANSI/Bijoy legacy fonts)
+        file_ok = any(
+            hint in fn and "ansi" not in fn
+            for hint in file_hints
+            for fn in font_files
+        )
+        if fam_ok or file_ok:
+            bold_ok = bold_family if (bold_family and (bold_family.lower() in installed_families or os.name == "nt")) else None
+            # For Nirmala UI on Windows, confirm NirmalaB / Nirmala.ttc exists
+            if family == "Nirmala UI" and os.name == "nt":
+                bold_ok = "Nirmala UI Bold"
+            _BENGALI_FONT_CACHE = (family, script_tag, bold_ok)
+            return _BENGALI_FONT_CACHE
+
+    if os.name == "nt":
+        _BENGALI_FONT_CACHE = ("Nirmala UI", "bng2", "Nirmala UI Bold")
+        return _BENGALI_FONT_CACHE
+
+    _BENGALI_FONT_CACHE = None
+    return None
+
+
+def _build_bengali_xetex_hook(font_name: str, script_tag: str, bold_font_name: Optional[str]) -> str:
+    """Builds a single-line, zero-package pure XeTeX hook for Bengali Unicode shaping.
+    Single-line layout keeps SyncTeX line numbers 100% identical to the user's main.tex."""
+    reg_spec = f"{font_name}/OT:script={script_tag};language=dflt;"
+    if bold_font_name:
+        bold_spec = f"{bold_font_name}/OT:script={script_tag};language=dflt;"
+    else:
+        bold_spec = f"{font_name}/OT:script={script_tag};language=dflt;embolden=1.15;"
+    ital_spec = f"{font_name}/OT:script={script_tag};language=dflt;slant=0.18;"
+    return (
+        f"\\makeatletter"
+        f"\\def\\ls@bnbx{{bx}}\\def\\ls@bnb{{b}}\\def\\ls@bnit{{it}}\\def\\ls@bnsl{{sl}}"
+        f"\\def\\ls@applybn{{"
+        f"\\ifx\\f@series\\ls@bnbx\\font\\ls@bn=\"{bold_spec}\" at \\f@size pt\\relax"
+        f"\\else\\ifx\\f@series\\ls@bnb\\font\\ls@bn=\"{bold_spec}\" at \\f@size pt\\relax"
+        f"\\else\\ifx\\f@shape\\ls@bnit\\font\\ls@bn=\"{ital_spec}\" at \\f@size pt\\relax"
+        f"\\else\\ifx\\f@shape\\ls@bnsl\\font\\ls@bn=\"{ital_spec}\" at \\f@size pt\\relax"
+        f"\\else\\font\\ls@bn=\"{reg_spec}\" at \\f@size pt\\relax"
+        f"\\fi\\fi\\fi\\fi\\ls@bn}}"
+        f"\\makeatother"
+        f"\\XeTeXinterchartokenstate=1"
+        f"\\newXeTeXintercharclass\\lsBnClass"
+        f"\\count255=\"0980\\loop\\XeTeXcharclass\\count255=\\lsBnClass\\advance\\count255 by 1\\ifnum\\count255<\"0A00\\repeat"
+        f"\\XeTeXcharclass\"0964=\\lsBnClass"
+        f"\\XeTeXcharclass\"0965=\\lsBnClass"
+        f"\\XeTeXcharclass\"200C=\\lsBnClass"
+        f"\\XeTeXcharclass\"200D=\\lsBnClass"
+        f"\\XeTeXinterchartoks 0 \\lsBnClass={{\\begingroup\\csname ls@applybn\\endcsname}}"
+        f"\\XeTeXinterchartoks 4095 \\lsBnClass={{\\begingroup\\csname ls@applybn\\endcsname}}"
+        f"\\XeTeXinterchartoks \\lsBnClass 0={{\\endgroup}}"
+        f"\\XeTeXinterchartoks \\lsBnClass 4095={{\\endgroup}}"
+    )
+
+
+def _strip_tex_comments(text: str) -> str:
+    out_lines = []
+    for line in text.splitlines():
+        cleaned = re.sub(r"(?<!\\)%.*$", "", line)
+        out_lines.append(cleaned)
+    return "\n".join(out_lines)
+
+
+def _prepare_bengali_build_source(main_tex: Path, p_dir: Path) -> Optional[Path]:
+    """If the project contains Bengali Unicode text without explicit font setup,
+    creates a temporary staged .tex copy with a pure-XeTeX Bengali hook injected on the
+    exact \\begin{document} line (preserving main.tex untouched and SyncTeX line numbers)."""
+    if not main_tex.exists():
+        return None
+    try:
+        main_src = main_tex.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return None
+
+    m_doc = _BEGIN_DOC_RE.search(main_src)
+    if not m_doc:
+        return None
+
+    preamble = _strip_tex_comments(main_src[: m_doc.start()])
+    if _BENGALI_SETUP_RE.search(preamble):
+        return None
+
+    found_bn = bool(_BENGALI_CHAR_RE.search(_strip_tex_comments(main_src)))
+    if not found_bn:
+        try:
+            for rel in list_project_text_files(p_dir):
+                if rel == main_tex.name or not rel.lower().endswith((".tex", ".bib")):
+                    continue
+                fp = p_dir / rel
+                if fp.exists() and _BENGALI_CHAR_RE.search(_strip_tex_comments(fp.read_text(encoding="utf-8", errors="ignore"))):
+                    found_bn = True
+                    break
+        except Exception:
+            pass
+    if not found_bn:
+        return None
+
+    font_info = detect_system_bengali_font()
+    if not font_info:
+        return None
+
+    hook = _build_bengali_xetex_hook(*font_info)
+    # Inject on the exact same line right before \begin{document} -> zero line-number shift!
+    patched = main_src[: m_doc.start(2)] + hook + main_src[m_doc.start(2):]
+    staged_path = p_dir / f".ls_bn_build_{os.getpid()}_{int(time.time() * 1000)}.tex"
+    with open(staged_path, "w", encoding="utf-8", newline="") as f:
+        f.write(patched)
+    return staged_path
+
+
+def _rewrite_synctex_source_name(synctex_gz: Path, temp_name: str, real_name: str, out_gz: Path) -> None:
+    """Rewrites SyncTeX Input: paths pointing to the temporary build file back to main.tex."""
+    try:
+        with gzip.open(synctex_gz, "rt", encoding="utf-8", errors="replace") as f:
+            data = f.read()
+        updated = data.replace(temp_name, real_name)
+        with gzip.open(out_gz, "wt", encoding="utf-8", newline="\n") as f:
+            f.write(updated)
+    except Exception:
+        try:
+            shutil.move(str(synctex_gz), str(out_gz))
+        except Exception:
+            pass
+
+
 def compile_tex_with_tectonic(
     tectonic_bin: str,
     main_tex: Path,
@@ -92,10 +311,15 @@ def compile_tex_with_tectonic(
 ) -> Tuple[subprocess.CompletedProcess, float]:
     """Compiles main_tex inside p_dir safely with UTF-8 decoding.
     Tries offline-cached (-C) mode first for speed, and automatically retries
-    online if Tectonic reports missing cached resources/packages."""
+    online if Tectonic reports missing cached resources/packages.
+    Automatically enables pure-XeTeX Bengali font shaping when Bengali Unicode
+    text is detected without explicit font configuration (zero mutation of main.tex)."""
     t0 = time.time()
     synctex_flag = ["--synctex"] if synctex else []
-    base_cmd = [tectonic_bin, *synctex_flag, str(main_tex), "--outdir", str(p_dir)]
+    staged_tex = _prepare_bengali_build_source(main_tex, p_dir)
+    compile_target = staged_tex if staged_tex is not None else main_tex
+
+    base_cmd = [tectonic_bin, *synctex_flag, str(compile_target), "--outdir", str(p_dir)]
     run_kwargs = dict(
         capture_output=True,
         text=True,
@@ -105,31 +329,63 @@ def compile_tex_with_tectonic(
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
     )
 
-    if prefer_cached:
-        proc = subprocess.run([tectonic_bin, "-C", *synctex_flag, str(main_tex), "--outdir", str(p_dir)], **run_kwargs)
-        if proc.returncode == 0:
-            return proc, round(time.time() - t0, 2)
-        combined = ((proc.stderr or "") + "\n" + (proc.stdout or "")).lower()
-        cache_miss_signals = (
-            "only-cached",
-            "only cached",
-            "not found in cache",
-            "cannot download",
-            "not cached",
-            "network access disabled",
-            "couldn't open",
-            "could not open",
-            "file `",
-            "unable to find",
-            "no such file",
-        )
-        # Only retry online when failure looks like a missing cached TeX package/font
-        if any(sig in combined for sig in cache_miss_signals):
+    try:
+        if prefer_cached:
+            proc = subprocess.run([tectonic_bin, "-C", *synctex_flag, str(compile_target), "--outdir", str(p_dir)], **run_kwargs)
+            if proc.returncode != 0:
+                combined = ((proc.stderr or "") + "\n" + (proc.stdout or "")).lower()
+                cache_miss_signals = (
+                    "only-cached",
+                    "only cached",
+                    "not found in cache",
+                    "cannot download",
+                    "not cached",
+                    "network access disabled",
+                    "couldn't open",
+                    "could not open",
+                    "file `",
+                    "unable to find",
+                    "no such file",
+                )
+                # Only retry online when failure looks like a missing cached TeX package/font
+                if any(sig in combined for sig in cache_miss_signals):
+                    proc = subprocess.run(base_cmd, **run_kwargs)
+        else:
             proc = subprocess.run(base_cmd, **run_kwargs)
-        return proc, round(time.time() - t0, 2)
 
-    proc = subprocess.run(base_cmd, **run_kwargs)
-    return proc, round(time.time() - t0, 2)
+        if staged_tex is not None:
+            temp_stem = staged_tex.stem
+            real_stem = main_tex.stem
+            temp_pdf = p_dir / f"{temp_stem}.pdf"
+            real_pdf = p_dir / f"{real_stem}.pdf"
+            if proc.returncode == 0 and temp_pdf.exists():
+                os.replace(str(temp_pdf), str(real_pdf))
+
+            temp_synctex = p_dir / f"{temp_stem}.synctex.gz"
+            real_synctex = p_dir / f"{real_stem}.synctex.gz"
+            if proc.returncode == 0 and temp_synctex.exists():
+                _rewrite_synctex_source_name(temp_synctex, staged_tex.name, main_tex.name, real_synctex)
+
+            # Rewrite temp filename references in diagnostics back to main.tex
+            stdout_clean = (proc.stdout or "").replace(staged_tex.name, main_tex.name)
+            stderr_clean = (proc.stderr or "").replace(staged_tex.name, main_tex.name)
+            proc = subprocess.CompletedProcess(
+                args=proc.args, returncode=proc.returncode, stdout=stdout_clean, stderr=stderr_clean
+            )
+
+        return proc, round(time.time() - t0, 2)
+    finally:
+        if staged_tex is not None:
+            for left in p_dir.glob(f"{staged_tex.stem}.*"):
+                try:
+                    left.unlink()
+                except Exception:
+                    pass
+            try:
+                if staged_tex.exists():
+                    staged_tex.unlink()
+            except Exception:
+                pass
 
 
 def write_text_preserving_eol(path: Path, text: str) -> None:
