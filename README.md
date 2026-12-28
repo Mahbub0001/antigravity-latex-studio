@@ -219,9 +219,20 @@ No manual fix needed. The server automatically checks bindability and selects a 
 
 ---
 
+## Contributors & Acknowledgements
+
+This project has been continuously refined through an iterative **test → feedback → develop** workflow. Special thanks to everyone helping make LaTeX Studio more reliable and polished:
+
+| Contributor | Role | Contributions |
+| :--- | :--- | :--- |
+| <a href="https://github.com/Mahbub0001"><img src="https://avatars.githubusercontent.com/u/159067382?v=4" width="44" height="44" alt="Mahbub0001" /><br />**Mahbub Ul Alam Bhuiyan**<br />`@Mahbub0001`</a> | Creator & Lead Developer | Architecture, core development, Tectonic XeTeX & SyncTeX integration, UI/UX design, and continuous feature iteration |
+| <a href="https://github.com/JahidaJinar"><img src="https://avatars.githubusercontent.com/u/167055102?v=4" width="44" height="44" alt="JahidaJinar" /><br />**JahidaJinar**<br />`@JahidaJinar`</a> | Continuous Tester & QA Contributor | Continuously tested every feature across development iterations, caught real-world bugs and edge cases, and provided ongoing feedback that directly guided fixes and new improvements |
+
+---
+
 ## License & Author
 
-Built by **Mahbub Ul Alam Bhuiyan** ([@Mahbub0001](https://github.com/Mahbub0001)).  
+Built by **Mahbub Ul Alam Bhuiyan** ([@Mahbub0001](https://github.com/Mahbub0001)) with continuous feature testing and QA support from [@JahidaJinar](https://github.com/JahidaJinar).  
 If this plugin helps your research workflow, consider giving the repo a **star** on GitHub!
 
 <!-- SEO Keywords: Google Antigravity plugin, Antigravity LaTeX Studio, local Overleaf alternative, OpenAI Prism alternative, Tectonic XeTeX live preview, SyncTeX inverse search, PDF.js selectable vector PDF, AI academic paper writer, IEEE conference template, Overleaf ZIP export -->
