@@ -38,6 +38,7 @@ Most local LaTeX workflows require installing gigabytes of TeX Live/MiKTeX, jugg
 
 ## Features
 
+- **Resizable Split-Screen Studio** — Drag the center divider freely (mouse, touch, or keyboard `ArrowLeft`/`ArrowRight` + `Shift` for bigger steps; double-click to reset `46% / 54%`). Automatically saves your preferred split ratio and smoothly re-fits/re-aligns both the code editor and PDF preview so pages never clip.
 - **Dual Dark / Light Theme & Accessible Studio UI** — Switch instantly between **Slate Graphite Dark** and **Paper Warmth Light** themes (zero-flash, persisted safely with `prefers-color-scheme` fallback). Redesigned with Academic TeX Teal visual hierarchy, WCAG AA+ contrast, drafting dot-grid PDF desk, full keyboard focus rings, ARIA labels, modal focus trapping, and `prefers-reduced-motion` support.
 - **Automatic Bengali (Bangla) Unicode Rendering** — Write plain Bengali text (`বাংলা`, conjuncts/যুক্তবর্ণ, `।`, `॥`) directly inside any `IEEEtran`, `article`, or `report` project with zero manual preamble setup. Auto-detects installed Unicode Bengali fonts (`Noto Serif Bengali`, `Kalpurush`, `SolaimanLipi`, `Nirmala UI`, `Kohinoor Bangla`, etc.) using a zero-package pure-XeTeX HarfBuzz hook on a temporary build copy—works 100% offline while keeping `main.tex` untouched and SyncTeX line numbers exact.
 - **Overleaf-Style Inverse Search (PDF → Code)** — Double-click any word or line in the PDF preview to jump straight to the matching file tab and line with a pulsing highlight. Uses **Tectonic `--synctex`** plus a context-weighted offline text matcher (handles `\input{...}` multi-file projects, `\allowbreak`, ligatures, comments, and duplicate words).
@@ -133,6 +134,7 @@ Recompile my current LaTeX Studio project and export both the compiled PDF and c
 | :--- | :--- |
 | **Jump from PDF to source line (Inverse Search)** | `Double-Click` any word in PDF |
 | **Recompile document** | `Ctrl + Enter` or `Ctrl + S` (Mac: `Cmd + Enter` / `Cmd + S`) |
+| **Resize code & PDF panes** | `Drag` center divider (`Double-Click` to reset, `ArrowLeft`/`ArrowRight` when focused) |
 | **Zoom PDF smoothly** | `Ctrl + Scroll` or `−` / `+` / `Fit` |
 | **Toggle live auto-compile** | `Live: ON / OFF` button in top bar |
 | **Close modals / error drawer** | `Esc` |

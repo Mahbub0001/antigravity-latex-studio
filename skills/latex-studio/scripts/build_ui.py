@@ -1190,25 +1190,108 @@ __PDF_JS_CORE__
     }
 
     /* =====================================================================
-       SPLIT STUDIO WORKSPACE
+       SPLIT STUDIO WORKSPACE (Resizable with Smooth Auto-Align)
        ===================================================================== */
     .ls-split {
+      --split-pct: 46%;
       flex: 1;
       display: flex;
       overflow: hidden;
       min-height: 0;
+      position: relative;
+    }
+    .ls-split.is-resizing {
+      cursor: col-resize;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .ls-split.is-resizing .ls-editor-pane,
+    .ls-split.is-resizing .ls-pdf-pane {
+      pointer-events: none;
     }
     .ls-editor-pane {
-      width: 46%;
+      flex: 0 0 var(--split-pct, 46%);
+      width: var(--split-pct, 46%);
       min-width: 0;
       display: flex;
       flex-direction: column;
       background-color: var(--bg-surface);
-      border-right: 1px solid var(--border-subtle);
       color: var(--text-primary);
+      overflow: hidden;
+    }
+    .ls-split-resizer {
+      position: relative;
+      flex: 0 0 8px;
+      margin: 0 -4px;
+      z-index: 25;
+      cursor: col-resize;
+      touch-action: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      outline: none;
+    }
+    .ls-split-resizer::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 50%;
+      width: 1px;
+      transform: translateX(-50%);
+      background-color: var(--border-subtle);
+      transition: background-color 140ms ease, width 140ms ease;
+    }
+    .ls-split-resizer::after {
+      content: "";
+      position: relative;
+      width: 4px;
+      height: 34px;
+      border-radius: 999px;
+      background-color: var(--border-strong);
+      opacity: 0;
+      transform: scaleY(0.75);
+      transition: opacity 150ms ease, transform 150ms ease, background-color 150ms ease;
+    }
+    .ls-split-resizer:hover::before,
+    .ls-split-resizer:focus-visible::before,
+    .ls-split.is-resizing .ls-split-resizer::before {
+      width: 2px;
+      background-color: var(--brand-solid);
+    }
+    .ls-split-resizer:hover::after,
+    .ls-split-resizer:focus-visible::after,
+    .ls-split.is-resizing .ls-split-resizer::after {
+      opacity: 1;
+      transform: scaleY(1);
+      background-color: var(--brand-solid);
+    }
+    .ls-split-resizer:focus-visible {
+      outline: none;
+    }
+    .ls-split-tooltip {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      padding: 4px 10px;
+      border-radius: 999px;
+      background-color: var(--bg-toast);
+      border: 1px solid var(--brand-border);
+      color: var(--brand-text);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      box-shadow: var(--shadow-md);
+      pointer-events: none;
+      z-index: 45;
+      backdrop-filter: blur(8px);
     }
     .ls-pdf-pane {
-      width: 54%;
+      flex: 1 1 0%;
       min-width: 0;
       display: flex;
       flex-direction: column;
@@ -1854,8 +1937,6 @@ __PDF_JS_CORE__
       .hide-sm { display: none !important; }
       .ls-divider { display: none; }
       .ls-studio-header { padding: 6px 8px; gap: 5px; }
-      .ls-editor-pane { width: 48%; }
-      .ls-pdf-pane { width: 52%; }
       #pagesViewport { padding: 14px 10px 28px 10px; }
     }
     @media (min-width: 1060px) {
@@ -2085,9 +2166,9 @@ __PDF_JS_CORE__
       </header>
 
       <!-- Split Studio Layout -->
-      <div class="ls-split">
+      <div id="studioSplit" class="ls-split">
 
-        <!-- Left Pane: LaTeX Code Editor (46%) -->
+        <!-- Left Pane: LaTeX Code Editor (Resizable) -->
         <section class="ls-editor-pane" aria-label="LaTeX Source Editor">
           <!-- Dynamic Multi-File Tab Bar -->
           <div class="ls-subbar">
@@ -2151,7 +2232,22 @@ __PDF_JS_CORE__
           </footer>
         </section>
 
-        <!-- Right Pane: Real Vector PDF.js Canvas Viewer with Native Text Selection (54%) -->
+        <!-- Draggable Split-Pane Resizer Handle -->
+        <div
+          id="splitResizer"
+          class="ls-split-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize editor and PDF preview panes"
+          aria-valuemin="20"
+          aria-valuemax="80"
+          aria-valuenow="46"
+          tabindex="0"
+          title="Drag to resize panes • Double-click to reset • Arrow keys to nudge"
+        ></div>
+        <div id="splitRatioTooltip" class="ls-split-tooltip hidden" aria-hidden="true">46% / 54%</div>
+
+        <!-- Right Pane: Real Vector PDF.js Canvas Viewer with Native Text Selection (Resizable) -->
         <section class="ls-pdf-pane" aria-label="PDF Live Preview">
           <div class="ls-subbar ls-pdf-toolbar">
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -2308,6 +2404,10 @@ __PDF_JS_CORE__
     let activeFile = projectFiles.includes("main.tex") ? "main.tex" : (projectFiles[0] || "main.tex");
     let currentZoom = 100;
     let zoomDebounceTimer = null;
+    let pdfAutoFit = false;
+    let splitPct = 46;
+    let splitResizeTimer = null;
+    let windowResizeTimer = null;
     let lastExportedType = 'pdf';
     let currentView = 'studio';
 
@@ -2640,6 +2740,7 @@ __PDF_JS_CORE__
     async function init() {
       // Sync theme button aria states with pre-paint theme attribute
       applyThemeUI(document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark');
+      initSplitResizer();
 
       // 1. Initialise editor, tabs & embedded PDF immediately
       renderEditorTabs();
@@ -3323,37 +3424,208 @@ __PDF_JS_CORE__
       }
     }
 
-    function setExactZoom(newPercent) {
+    /* =====================================================================
+       DRAGGABLE SPLIT-PANE RESIZER (Pointer + Keyboard + Auto-Align)
+       ===================================================================== */
+    function clampSplitPct(pct, containerWidth) {
+      let minPct = 20;
+      let maxPct = 80;
+      if (containerWidth && containerWidth > 0) {
+        minPct = Math.max(20, Math.min(45, (180 / containerWidth) * 100));
+        maxPct = Math.min(80, Math.max(55, 100 - (200 / containerWidth) * 100));
+      }
+      return Math.max(minPct, Math.min(maxPct, pct));
+    }
+
+    function applySplitPct(pct, opts = {}) {
+      const splitEl = document.getElementById('studioSplit');
+      const editorPane = splitEl ? splitEl.querySelector('.ls-editor-pane') : null;
+      const handle = document.getElementById('splitResizer');
+      const tooltip = document.getElementById('splitRatioTooltip');
+      if (!splitEl || !handle) return;
+
+      const totalW = splitEl.getBoundingClientRect().width || window.innerWidth || 1000;
+      splitPct = clampSplitPct(pct, totalW);
+      const pctStr = splitPct.toFixed(2) + '%';
+      const rounded = Math.round(splitPct);
+      splitEl.style.setProperty('--split-pct', pctStr);
+      if (editorPane) {
+        editorPane.style.flexBasis = pctStr;
+        editorPane.style.width = pctStr;
+      }
+      handle.setAttribute('aria-valuenow', String(rounded));
+      if (tooltip) {
+        tooltip.textContent = `${rounded}% / ${100 - rounded}%`;
+        tooltip.style.left = pctStr;
+      }
+      if (opts.persist) {
+        try { window.localStorage.setItem('latexStudioSplitPct', String(splitPct.toFixed(2))); } catch (e) {}
+      }
+      if (opts.align) {
+        void splitEl.offsetWidth;
+        requestAnimationFrame(() => {
+          syncScroll();
+          if (currentPdfDoc) fitWidth(true);
+        });
+      }
+    }
+
+    function initSplitResizer() {
+      const splitEl = document.getElementById('studioSplit');
+      const handle = document.getElementById('splitResizer');
+      const tooltip = document.getElementById('splitRatioTooltip');
+      if (!splitEl || !handle) return;
+
+      try {
+        const saved = parseFloat(window.localStorage.getItem('latexStudioSplitPct'));
+        if (!isNaN(saved) && saved >= 20 && saved <= 80) {
+          splitPct = saved;
+        }
+      } catch (e) {}
+      applySplitPct(splitPct);
+
+      let dragging = false;
+      let activePointerId = null;
+      let rafId = null;
+      let latestPct = splitPct;
+
+      const finishDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        activePointerId = null;
+        if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+        splitEl.classList.remove('is-resizing');
+        if (tooltip) tooltip.classList.add('hidden');
+        pdfAutoFit = true;
+        applySplitPct(latestPct, { persist: true, align: true });
+      };
+
+      handle.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        e.preventDefault();
+        dragging = true;
+        activePointerId = e.pointerId;
+        splitEl.classList.add('is-resizing');
+        if (tooltip) tooltip.classList.remove('hidden');
+        try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+      });
+
+      handle.addEventListener('pointermove', (e) => {
+        if (!dragging || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+        const rect = splitEl.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        latestPct = clampSplitPct(((e.clientX - rect.left) / rect.width) * 100, rect.width);
+        if (!rafId) {
+          rafId = requestAnimationFrame(() => {
+            rafId = null;
+            applySplitPct(latestPct);
+            syncScroll();
+          });
+        }
+      });
+
+      handle.addEventListener('pointerup', (e) => {
+        if (activePointerId !== null && e.pointerId !== activePointerId) return;
+        try { handle.releasePointerCapture(e.pointerId); } catch (err) {}
+        finishDrag();
+      });
+      handle.addEventListener('pointercancel', finishDrag);
+      window.addEventListener('blur', finishDrag);
+
+      // Double-click resets cleanly to balanced 46% / 54% default
+      handle.addEventListener('dblclick', () => {
+        pdfAutoFit = true;
+        latestPct = 46;
+        applySplitPct(46, { persist: true, align: true });
+      });
+
+      // Full keyboard accessibility
+      handle.addEventListener('keydown', (e) => {
+        const step = e.shiftKey ? 5 : 2;
+        let next = null;
+        if (e.key === 'ArrowLeft') next = splitPct - step;
+        else if (e.key === 'ArrowRight') next = splitPct + step;
+        else if (e.key === 'Home') next = 20;
+        else if (e.key === 'End') next = 80;
+        else return;
+
+        e.preventDefault();
+        pdfAutoFit = true;
+        latestPct = next;
+        applySplitPct(next, { persist: true });
+        syncScroll();
+        if (splitResizeTimer) clearTimeout(splitResizeTimer);
+        splitResizeTimer = setTimeout(() => {
+          if (currentPdfDoc) fitWidth(true);
+        }, 120);
+      });
+
+      // Keep panes clamped & PDF aligned on window/sidecar resize
+      window.addEventListener('resize', () => {
+        if (currentView !== 'studio') return;
+        applySplitPct(splitPct);
+        syncScroll();
+        if (windowResizeTimer) clearTimeout(windowResizeTimer);
+        windowResizeTimer = setTimeout(() => {
+          if (pdfAutoFit && currentPdfDoc) fitWidth(true);
+        }, 140);
+      });
+    }
+
+    function setExactZoom(newPercent, fromAutoFit = false) {
+      if (!fromAutoFit) pdfAutoFit = false;
       currentZoom = Math.max(20, Math.min(300, Math.round(newPercent)));
       document.getElementById('zoomInput').value = currentZoom;
       renderAllPages();
     }
 
     function stepZoom(delta) {
-      setExactZoom(currentZoom + delta);
+      setExactZoom(currentZoom + delta, false);
     }
 
     function onZoomInputDebounced(val) {
       if (zoomDebounceTimer) clearTimeout(zoomDebounceTimer);
       zoomDebounceTimer = setTimeout(() => {
         const num = parseInt(val, 10);
-        if (!isNaN(num) && num >= 20 && num <= 300) setExactZoom(num);
+        if (!isNaN(num) && num >= 20 && num <= 300) setExactZoom(num, false);
       }, 300);
     }
 
     function onZoomInputCommit(val) {
       if (zoomDebounceTimer) clearTimeout(zoomDebounceTimer);
       const num = parseInt(val, 10);
-      if (!isNaN(num)) setExactZoom(num);
+      if (!isNaN(num)) setExactZoom(num, false);
       else document.getElementById('zoomInput').value = currentZoom;
     }
 
-    function fitWidth() {
+    function fitWidth(preserveScroll = false) {
       const viewport = document.getElementById('pagesViewport');
-      const availWidth = viewport.clientWidth - 40;
-      if (availWidth > 180) {
+      const splitEl = document.getElementById('studioSplit');
+      const pdfPane = splitEl ? splitEl.querySelector('.ls-pdf-pane') : null;
+      if (!viewport) return;
+      pdfAutoFit = true;
+      const styles = window.getComputedStyle(viewport);
+      const padX = (parseFloat(styles.paddingLeft) || 0) + (parseFloat(styles.paddingRight) || 0);
+      const vpWidth = viewport.clientWidth;
+      const expectedPaneW = splitEl
+        ? Math.round((splitEl.getBoundingClientRect().width || window.innerWidth || 1000) * (1 - splitPct / 100))
+        : vpWidth;
+      const baseW = (pdfPane && Math.abs(pdfPane.getBoundingClientRect().width - expectedPaneW) < 40)
+        ? (vpWidth || pdfPane.getBoundingClientRect().width)
+        : expectedPaneW;
+      const availWidth = baseW - padX - 10;
+      if (availWidth > 120) {
+        const prevScrollTop = preserveScroll ? viewport.scrollTop : 0;
+        const prevRatio = (preserveScroll && viewport.scrollHeight > 0) ? (prevScrollTop / viewport.scrollHeight) : 0;
         const percent = Math.round((availWidth / (firstPageUnscaledWidth || 595)) * 100);
-        setExactZoom(percent);
+        setExactZoom(percent, true);
+        if (preserveScroll) {
+          requestAnimationFrame(() => {
+            if (viewport.scrollHeight > 0) {
+              viewport.scrollTop = Math.round(prevRatio * viewport.scrollHeight);
+            }
+          });
+        }
       }
     }
 
