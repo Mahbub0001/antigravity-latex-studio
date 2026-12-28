@@ -1,21 +1,22 @@
 <div align="center">
 
-# LaTeX Studio for Google Antigravity
+# LaTeX Studio for Google Antigravity & AI Coding Agents
 
-**A local, Overleaf-inspired AI LaTeX editor & live XeTeX previewer built for Google Antigravity.**
+**A local, Overleaf-inspired AI LaTeX editor & live XeTeX previewer built for Google Antigravity — and compatible via MCP & CLI with Claude Code, OpenAI Codex, Cursor, and OpenCode.**
 
 Write academic papers, IEEE/ACM manuscripts, theses, and reports with instant **Tectonic XeTeX** compilation, **Overleaf-style PDF-to-code double-click sync**, **disk-sync conflict protection**, and **one-click Overleaf ZIP export** — right inside Antigravity's side panel or your browser.
 
 [![GitHub Repository](https://img.shields.io/badge/GitHub-antigravity--latex--studio-181717?style=for-the-badge&logo=github)](https://github.com/Mahbub0001/antigravity-latex-studio)
+[![MCP: Claude Code | Codex | Cursor | OpenCode](https://img.shields.io/badge/MCP-Claude%20Code%20%7C%20Codex%20%7C%20Cursor%20%7C%20OpenCode-6366F1?style=for-the-badge)](#-using-with-claude-code-codex-cursor--opencode)
 [![Engine: Tectonic XeTeX](https://img.shields.io/badge/Engine-Tectonic%20XeTeX-008080?style=for-the-badge)](https://tectonic-typesetting.github.io/)
 [![Viewer: PDF.js](https://img.shields.io/badge/Preview-PDF.js%20Vector%20%2B%20SyncTeX-2563EB?style=for-the-badge)](https://mozilla.github.io/pdf.js/)
 [![Platform: Windows | macOS | Linux](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4B5563?style=for-the-badge)](#requirements)
 
-[Quick Install](#-one-paste-setup-for-antigravity) · [Features](#-features) · [Usage Prompts](#-ready-to-use-prompts) · [Shortcuts](#-keyboard-shortcuts) · [Troubleshooting](#-troubleshooting)
+[Quick Install](#-one-paste-setup-for-antigravity) · [Multi-Agent MCP](#-using-with-claude-code-codex-cursor--opencode) · [Features](#-features) · [Usage Prompts](#-ready-to-use-prompts) · [Shortcuts](#-keyboard-shortcuts) · [Troubleshooting](#-troubleshooting)
 
 <br />
 
-<img src="assets/preview.png" alt="LaTeX Studio for Google Antigravity - Split-screen LaTeX editor, Tectonic XeTeX compilation, and selectable vector PDF preview" width="100%" />
+<img src="assets/preview.png" alt="LaTeX Studio for Google Antigravity, Claude Code, Codex, Cursor, and OpenCode - Split-screen LaTeX editor, Tectonic XeTeX compilation, and selectable vector PDF preview" width="100%" />
 
 </div>
 
@@ -23,12 +24,12 @@ Write academic papers, IEEE/ACM manuscripts, theses, and reports with instant **
 
 ## Why LaTeX Studio?
 
-Most local LaTeX workflows require installing gigabytes of TeX Live/MiKTeX, juggling terminal commands, and switching between an editor and a PDF viewer. **LaTeX Studio** brings an **Overleaf- and Prism-style** experience directly into Google Antigravity with zero cloud lock-in and zero silent overwrites.
+Most local LaTeX workflows require installing gigabytes of TeX Live/MiKTeX, juggling terminal commands, and switching between an editor and a PDF viewer. **LaTeX Studio** brings an **Overleaf- and Prism-style** experience directly into **Google Antigravity** (native side panel) as well as **Claude Code, OpenAI Codex, Cursor, and OpenCode** (via standard MCP + local browser studio) with zero cloud lock-in and zero silent overwrites.
 
-| Feature | Overleaf (Web) | Plain Local TeX | **LaTeX Studio (Antigravity)** |
+| Feature | Overleaf (Web) | Plain Local TeX | **LaTeX Studio** |
 | :--- | :---: | :---: | :---: |
 | Fast local XeTeX compilation (no 4 GB install) | Cloud | Heavy install | **Tectonic XeTeX (~0.3–2.5s)** |
-| Side-by-side inside Antigravity AI chat | No | No | **Native Side Panel + Full Browser** |
+| AI agent integration | No | No | **Antigravity Side Panel + MCP (`Claude Code`, `Codex`, `Cursor`, `OpenCode`)** |
 | PDF double-click → jump & highlight source | Yes | Manual setup | **Built-in SyncTeX + Offline Fallback** |
 | Protects AI edits from stale open tabs | N/A | No | **SHA-256 Disk-Sync + HTTP 409 Guard** |
 | Clean Overleaf-ready ZIP export | Yes | Manual | **One-click to your Downloads folder** |
@@ -38,7 +39,7 @@ Most local LaTeX workflows require installing gigabytes of TeX Live/MiKTeX, jugg
 
 ## Features
 
-- **Overleaf-Style File Tree Explorer & File Manager** — Toggle the collapsible project sidebar to browse your real folder structure (`figures/`, `sections/`, `main.tex`, `references.bib`, images, PDFs, CSV/JSON/fonts). Create/rename/delete files and folders, **upload any safe file or entire folder** into the selected folder (or **root `/`** when no folder is selected), **right-click** folders/files/empty space for quick actions, **drag-and-drop to move** files and folders inside the tree, **drag-and-drop from your PC** directly into root or any folder, preview images/PDFs in-pane with one-click `Copy \includegraphics`, and auto-sync new files/figures added by Antigravity AI within 3 seconds.
+- **Overleaf-Style File Tree Explorer & File Manager** — Toggle the collapsible project sidebar to browse your real folder structure (`figures/`, `sections/`, `main.tex`, `references.bib`, images, PDFs, CSV/JSON/fonts). Create/rename/delete files and folders, **upload any safe file or entire folder** into the selected folder (or **root `/`** when no folder is selected), **right-click** folders/files/empty space for quick actions, **drag-and-drop to move** files and folders inside the tree, **drag-and-drop from your PC** directly into root or any folder, preview images/PDFs in-pane with one-click `Copy \includegraphics`, and auto-sync new files/figures added by your AI agent within 3 seconds.
 - **Smooth Touchpad-Safe PDF Text Selection** — Includes PDF.js's `.endOfContent` guard plus whitespace/margin clamping so dragging slightly off a line or diagonally on a laptop touchpad stays locked on the cursor's line instead of snapping selection to the bottom or top of the page.
 - **Resizable Split-Screen Studio** — Drag the center divider freely (mouse, touch, or keyboard `ArrowLeft`/`ArrowRight` + `Shift` for bigger steps; double-click to reset `46% / 54%`). Automatically saves your preferred split ratio and smoothly re-fits/re-aligns both the code editor and PDF preview so pages never clip.
 - **Dual Dark / Light Theme & Accessible Studio UI** — Switch instantly between **Slate Graphite Dark** and **Paper Warmth Light** themes (zero-flash, persisted safely with `prefers-color-scheme` fallback). Redesigned with Academic TeX Teal visual hierarchy, WCAG AA+ contrast, drafting dot-grid PDF desk, full keyboard focus rings, ARIA labels, modal focus trapping, and `prefers-reduced-motion` support.
@@ -96,9 +97,45 @@ Update my installed LaTeX Studio plugin to the latest version (v1.2.1) from GitH
 
 ---
 
+## Using with Claude Code, Codex, Cursor & OpenCode
+
+While **Google Antigravity** gets the native side panel integration, the core **LaTeX Studio MCP server, FastAPI backend, Tectonic XeTeX compiler, and browser UI** work with any MCP- or CLI-capable AI coding agent:
+
+| AI Agent | Support Mode | Recommended Preview |
+| :--- | :--- | :--- |
+| **Google Antigravity** | Native Plugin + Sidecar + MCP | Native Side Panel + Browser |
+| **Claude Code** | Standard MCP Server + CLI + `SKILL.md` | Browser (`ensure_server.py` / `launch_app.py`) |
+| **OpenAI Codex** | Standard MCP Server + CLI | Browser (`ensure_server.py` / `launch_app.py`) |
+| **Cursor** | Standard MCP Server (`.cursor/mcp.json`) | Browser (`ensure_server.py` / `launch_app.py`) |
+| **OpenCode** | Standard MCP Server + CLI | Browser (`ensure_server.py` / `launch_app.py`) |
+
+1. **Clone & install dependencies**:
+   ```bash
+   git clone https://github.com/Mahbub0001/antigravity-latex-studio.git
+   pip install fastapi uvicorn pydantic pypdfium2 requests mcp
+   ```
+2. **Register the MCP server** in your agent's MCP config (replace `<PATH_TO_REPO>` with the full cloned path):
+   ```json
+   {
+     "mcpServers": {
+       "latex-studio": {
+         "command": "python",
+         "args": ["<PATH_TO_REPO>/skills/latex-studio/scripts/mcp_server.py"]
+       }
+     }
+   }
+   ```
+3. **Start the live browser studio**:
+   ```bash
+   python <PATH_TO_REPO>/skills/latex-studio/scripts/ensure_server.py
+   ```
+   Open the printed local URL in your browser (or launch with `launch_app.py`) to edit side-by-side while **Claude Code**, **Codex**, **Cursor**, or **OpenCode** edits and compiles your LaTeX files in real time.
+
+---
+
 ## Requirements
 
-- **Google Antigravity** (App / IDE)
+- **Google Antigravity** (App / IDE) — *or any MCP-capable agent: Claude Code, OpenAI Codex, Cursor, OpenCode*
 - **Python 3.10+**
 - **Tectonic XeTeX** (`winget install Tectonic.Tectonic` · `brew install tectonic` · or binary on `PATH`)
 - Python packages: `fastapi`, `uvicorn`, `pydantic`, `pypdfium2`, `requests`, `mcp`
@@ -235,4 +272,4 @@ This project has been continuously refined through an iterative **test → feedb
 Built by **Mahbub Ul Alam Bhuiyan** ([@Mahbub0001](https://github.com/Mahbub0001)) with continuous feature testing and QA support from [@JahidaJinar](https://github.com/JahidaJinar).  
 If this plugin helps your research workflow, consider giving the repo a **star** on GitHub!
 
-<!-- SEO Keywords: Google Antigravity plugin, Antigravity LaTeX Studio, local Overleaf alternative, OpenAI Prism alternative, Tectonic XeTeX live preview, SyncTeX inverse search, PDF.js selectable vector PDF, AI academic paper writer, IEEE conference template, Overleaf ZIP export -->
+<!-- SEO Keywords: Google Antigravity plugin, Antigravity LaTeX Studio, Claude Code LaTeX, OpenAI Codex LaTeX, Cursor LaTeX MCP, OpenCode LaTeX, MCP server LaTeX, AI coding agent LaTeX editor, local Overleaf alternative, OpenAI Prism alternative, Tectonic XeTeX live preview, SyncTeX inverse search, PDF.js selectable vector PDF, Bengali Bangla LaTeX XeTeX, AI academic paper writer, IEEE conference template, Overleaf ZIP export -->
