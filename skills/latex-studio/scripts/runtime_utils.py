@@ -610,8 +610,24 @@ def resolve_safe_project_file(p_dir: Path, filename: str) -> Optional[Path]:
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff"}
 ASSET_EXTENSIONS = IMAGE_EXTENSIONS | {".pdf", ".eps"}
-ALLOWED_TREE_EXTENSIONS = EDITABLE_EXTENSIONS | ASSET_EXTENSIONS
+DATA_EXTENSIONS = {".csv", ".tsv", ".json", ".yaml", ".yml", ".dat", ".xml", ".toml"}
+FONT_EXTENSIONS = {".ttf", ".otf", ".woff", ".woff2"}
+ALLOWED_TREE_EXTENSIONS = EDITABLE_EXTENSIONS | ASSET_EXTENSIONS | DATA_EXTENSIONS | FONT_EXTENSIONS
+DANGEROUS_UPLOAD_EXTENSIONS = {
+    ".exe", ".dll", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".scr", ".com", ".html", ".htm", ".pyc", ".tmp"
+}
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+
+def is_allowed_tree_file(path: Path) -> bool:
+    """Returns True if filename is safe to upload, store, and show in the project explorer."""
+    name = path.name
+    if not name or name.startswith(".") or name in ZIP_EXCLUDED_FILES:
+        return False
+    ext = path.suffix.lower()
+    if ext in ZIP_EXCLUDED_EXTENSIONS or ext in DANGEROUS_UPLOAD_EXTENSIONS:
+        return False
+    return True
 
 
 def resolve_safe_project_entry(
@@ -648,8 +664,7 @@ def resolve_safe_project_entry(
     if target.exists() and target.is_dir() and not allow_dir:
         return None
     if require_allowed_ext and (not target.exists() or target.is_file()):
-        ext = target.suffix.lower()
-        if ext not in ALLOWED_TREE_EXTENSIONS:
+        if not is_allowed_tree_file(target):
             return None
     return target
 
@@ -664,6 +679,10 @@ def _classify_tree_file(path: Path) -> str:
         return "image"
     if ext == ".pdf":
         return "pdf"
+    if ext in DATA_EXTENSIONS:
+        return "data"
+    if ext in FONT_EXTENSIONS:
+        return "font"
     if ext in EDITABLE_EXTENSIONS:
         return "text"
     return "asset"
@@ -700,16 +719,12 @@ def list_project_tree(p_dir: Path) -> List[Dict]:
                     "children": children,
                 })
             elif entry.is_file():
-                if name in ZIP_EXCLUDED_FILES:
-                    continue
-                ext = entry.suffix.lower()
-                if ext in ZIP_EXCLUDED_EXTENSIONS:
-                    continue
-                # Hide compiled root main.pdf (shown in live preview), keep figures/*.pdf
+                # Hide compiled root main.pdf (shown in live preview), keep figures/*.pdf and other PDFs
                 if cur == base and name.lower() == "main.pdf":
                     continue
-                if ext not in ALLOWED_TREE_EXTENSIONS:
+                if not is_allowed_tree_file(entry):
                     continue
+                ext = entry.suffix.lower()
                 try:
                     st = entry.stat()
                     sz, mt = st.st_size, st.st_mtime

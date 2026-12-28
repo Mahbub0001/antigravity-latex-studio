@@ -188,10 +188,15 @@ class CreateFolderRequest(BaseModel):
 class UploadAssetItem(BaseModel):
     name: str
     data_base64: str
+    relative_path: str = ""
 
 class UploadFilesRequest(BaseModel):
-    folder: str = "figures"
+    folder: str = ""
     files: List[UploadAssetItem]
+
+class MoveEntryRequest(BaseModel):
+    source_path: str
+    target_folder: str = ""
 
 class RenameEntryRequest(BaseModel):
     path: str
@@ -697,34 +702,37 @@ def create_project_folder(project_id: str, req: CreateFolderRequest):
 
 @app.post("/api/projects/{project_id}/files/upload")
 def upload_project_files(project_id: str, req: UploadFilesRequest):
-    """Uploads images/figures or .tex/.bib files (base64 JSON, zero extra multipart dependency)."""
+    """Uploads any safe files or nested folders into the chosen folder (or root when folder='')."""
     global last_heartbeat_time
     last_heartbeat_time = time.time()
     p_dir = _resolve_project_dir(project_id)
     if not p_dir or not p_dir.exists():
         raise HTTPException(status_code=404, detail="Project not found")
 
-    folder_raw = (req.folder or "").strip().strip("/").replace("\\", "/")
+    base = p_dir.resolve()
+    folder_raw = (req.folder or "").strip().replace("\\", "/").strip("/")
     if folder_raw:
         dest_dir = runtime_utils.resolve_safe_project_entry(p_dir, folder_raw, allow_dir=True, require_allowed_ext=False)
         if not dest_dir:
             raise HTTPException(status_code=400, detail="Invalid target folder")
     else:
-        dest_dir = p_dir.resolve()
+        dest_dir = base
     dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_prefix = "" if dest_dir == base else dest_dir.relative_to(base).as_posix()
 
     saved_paths: List[str] = []
     skipped: List[str] = []
     for item in (req.files or []):
-        clean_name = Path(item.name.replace("\\", "/")).name.strip()
-        if not clean_name or clean_name.startswith(".") or clean_name in runtime_utils.ZIP_EXCLUDED_FILES:
+        raw_rel = (item.relative_path or item.name or "").replace("\\", "/").strip()
+        raw_rel = raw_rel.lstrip("/")
+        if not raw_rel:
+            skipped.append(item.name or "(empty)")
+            continue
+        parts = [pt.strip() for pt in raw_rel.split("/") if pt.strip()]
+        if not parts or any(pt in (".", "..") or pt.startswith(".") or pt in runtime_utils.IGNORED_DIR_NAMES or ":" in pt for pt in parts):
             skipped.append(item.name)
             continue
-        ext = Path(clean_name).suffix.lower()
-        if ext not in runtime_utils.ALLOWED_TREE_EXTENSIONS:
-            skipped.append(item.name)
-            continue
-        target_rel = f"{dest_dir.relative_to(p_dir.resolve()).as_posix()}/{clean_name}" if dest_dir != p_dir.resolve() else clean_name
+        target_rel = "/".join([*([dest_prefix] if dest_prefix else []), *parts])
         target = runtime_utils.resolve_safe_project_entry(p_dir, target_rel, allow_dir=False, require_allowed_ext=True)
         if not target:
             skipped.append(item.name)
@@ -740,16 +748,85 @@ def upload_project_files(project_id: str, req: UploadFilesRequest):
         if len(content_bytes) > runtime_utils.MAX_UPLOAD_BYTES:
             skipped.append(f"{item.name} (>25MB)")
             continue
+        target.parent.mkdir(parents=True, exist_ok=True)
         with open(target, "wb") as f:
             f.write(content_bytes)
-        saved_paths.append(target.relative_to(p_dir.resolve()).as_posix())
+        saved_paths.append(target.relative_to(base).as_posix())
 
     tree = runtime_utils.list_project_tree(p_dir)
     file_names = runtime_utils.list_project_text_files(p_dir)
     return {
         "success": len(saved_paths) > 0,
+        "folder": dest_prefix,
         "saved": saved_paths,
         "skipped": skipped,
+        "files": file_names,
+        "tree": tree,
+        "tree_hash": runtime_utils.compute_tree_signature(tree),
+    }
+
+@app.post("/api/projects/{project_id}/entries/move")
+def move_project_entry(project_id: str, req: MoveEntryRequest):
+    """Moves a file or folder into another folder (or root when target_folder='') inside the project."""
+    global last_heartbeat_time
+    last_heartbeat_time = time.time()
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    base = p_dir.resolve()
+    src = runtime_utils.resolve_safe_project_entry(p_dir, req.source_path, allow_dir=True, require_allowed_ext=False)
+    if not src or not src.exists():
+        raise HTTPException(status_code=404, detail="Source file or folder not found")
+
+    target_raw = (req.target_folder or "").strip().replace("\\", "/").strip("/")
+    if target_raw:
+        dest_dir = runtime_utils.resolve_safe_project_entry(p_dir, target_raw, allow_dir=True, require_allowed_ext=False)
+        if not dest_dir or not dest_dir.exists() or not dest_dir.is_dir():
+            raise HTTPException(status_code=400, detail="Destination folder not found")
+    else:
+        dest_dir = base
+
+    # Prevent moving a folder into itself or one of its own descendants
+    if src.is_dir() and (dest_dir == src or src in dest_dir.parents):
+        raise HTTPException(status_code=400, detail="Cannot move a folder into itself or its subfolder")
+
+    dst = dest_dir / src.name
+    try:
+        dst.resolve().relative_to(base)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid destination path")
+
+    old_rel = src.relative_to(base).as_posix()
+    new_rel = dst.relative_to(base).as_posix()
+    if dst.resolve() == src.resolve():
+        tree = runtime_utils.list_project_tree(p_dir)
+        return {
+            "success": True,
+            "moved": False,
+            "old_path": old_rel,
+            "new_path": new_rel,
+            "files": runtime_utils.list_project_text_files(p_dir),
+            "tree": tree,
+            "tree_hash": runtime_utils.compute_tree_signature(tree),
+        }
+
+    if dst.exists():
+        raise HTTPException(status_code=409, detail=f'"{src.name}" already exists in the destination folder')
+
+    try:
+        shutil.move(str(src), str(dst))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Move failed: {e}")
+
+    tree = runtime_utils.list_project_tree(p_dir)
+    file_names = runtime_utils.list_project_text_files(p_dir)
+    return {
+        "success": True,
+        "moved": True,
+        "old_path": old_rel,
+        "new_path": new_rel,
+        "target_folder": "" if dest_dir == base else dest_dir.relative_to(base).as_posix(),
         "files": file_names,
         "tree": tree,
         "tree_hash": runtime_utils.compute_tree_signature(tree),
@@ -778,8 +855,8 @@ def rename_project_entry(project_id: str, req: RenameEntryRequest):
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid destination path")
 
-    if src.is_file() and dst.suffix.lower() not in runtime_utils.ALLOWED_TREE_EXTENSIONS:
-        raise HTTPException(status_code=400, detail="Unsupported file extension")
+    if src.is_file() and not runtime_utils.is_allowed_tree_file(dst):
+        raise HTTPException(status_code=400, detail="Unsupported or restricted file name/extension")
 
     is_case_only = src.name.lower() == dst.name.lower() and src.name != dst.name
     if dst.exists() and not is_case_only:
@@ -853,10 +930,14 @@ def serve_project_asset(project_id: str, path: str):
         raise HTTPException(status_code=404, detail="Asset not found")
 
     media_type, _ = mimetypes.guess_type(str(target))
+    is_inline = target.suffix.lower() in (runtime_utils.IMAGE_EXTENSIONS | {".pdf"})
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if not is_inline:
+        headers["Content-Disposition"] = f'attachment; filename="{target.name}"'
     return FileResponse(
         path=target,
         media_type=media_type or "application/octet-stream",
-        headers={"Cache-Control": "no-store"},
+        headers=headers,
     )
 
 @app.get("/api/projects/{project_id}/synctex")

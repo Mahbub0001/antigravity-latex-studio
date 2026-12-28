@@ -38,7 +38,7 @@ Most local LaTeX workflows require installing gigabytes of TeX Live/MiKTeX, jugg
 
 ## Features
 
-- **Overleaf-Style File Tree Explorer & Figure Manager** — Toggle the collapsible project sidebar to browse your real folder structure (`figures/`, `sections/`, `main.tex`, `references.bib`), manually create/rename/delete files and folders, upload or drag-and-drop images directly into `figures/`, preview plots in-pane with one-click `Copy \includegraphics`, and auto-sync new files/figures added by Antigravity AI within 3 seconds.
+- **Overleaf-Style File Tree Explorer & File Manager** — Toggle the collapsible project sidebar to browse your real folder structure (`figures/`, `sections/`, `main.tex`, `references.bib`, images, PDFs, CSV/JSON/fonts). Create/rename/delete files and folders, **upload any safe file or entire folder** into the selected folder (or **root `/`** when no folder is selected), **right-click** folders/files/empty space for quick actions, **drag-and-drop to move** files and folders inside the tree, **drag-and-drop from your PC** directly into root or any folder, preview images/PDFs in-pane with one-click `Copy \includegraphics`, and auto-sync new files/figures added by Antigravity AI within 3 seconds.
 - **Smooth Touchpad-Safe PDF Text Selection** — Includes PDF.js's `.endOfContent` guard plus whitespace/margin clamping so dragging slightly off a line or diagonally on a laptop touchpad stays locked on the cursor's line instead of snapping selection to the bottom or top of the page.
 - **Resizable Split-Screen Studio** — Drag the center divider freely (mouse, touch, or keyboard `ArrowLeft`/`ArrowRight` + `Shift` for bigger steps; double-click to reset `46% / 54%`). Automatically saves your preferred split ratio and smoothly re-fits/re-aligns both the code editor and PDF preview so pages never clip.
 - **Dual Dark / Light Theme & Accessible Studio UI** — Switch instantly between **Slate Graphite Dark** and **Paper Warmth Light** themes (zero-flash, persisted safely with `prefers-color-scheme` fallback). Redesigned with Academic TeX Teal visual hierarchy, WCAG AA+ contrast, drafting dot-grid PDF desk, full keyboard focus rings, ARIA labels, modal focus trapping, and `prefers-reduced-motion` support.
@@ -80,12 +80,12 @@ Please do the following automatically:
 6. Confirm when setup is complete and give me the clickable `[LaTeX Studio](sidecar://latex-studio/studio/)` link.
 ```
 
-### Already Installed? One-Paste Update Prompt (`v1.2.0`)
+### Already Installed? One-Paste Update Prompt (`v1.2.1`)
 
-If you already have LaTeX Studio installed, paste this into Antigravity to get the **Overleaf-style File Tree Explorer**, **figure upload/preview**, **Dark/Light theme**, **draggable split-pane resizer**, **automatic Bengali (Bangla) rendering**, and **touchpad-safe PDF text selection**:
+If you already have LaTeX Studio installed, paste this into Antigravity to get the **Overleaf-style File Tree Explorer** (with right-click context menu, folder upload, root/folder-aware uploads, and internal drag-and-drop move), **figure preview**, **Dark/Light theme**, **draggable split-pane resizer**, **automatic Bengali (Bangla) rendering**, and **touchpad-safe PDF text selection**:
 
 ```markdown
-Update my installed LaTeX Studio plugin to the latest version (v1.2.0) from GitHub:
+Update my installed LaTeX Studio plugin to the latest version (v1.2.1) from GitHub:
 1. Pull the latest changes:
    git -C ~/.gemini/config/plugins/latex-studio pull origin main
 2. Restart the LaTeX Studio backend server (using `ensure_server.py` or restarting the sidecar) so the new file-tree/upload APIs (`server.py`) and automatic Bengali XeTeX support (`runtime_utils.py`) load cleanly.

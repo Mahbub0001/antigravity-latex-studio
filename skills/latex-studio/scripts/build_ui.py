@@ -1824,7 +1824,8 @@ __PDF_JS_CORE__
     }
     .ls-tree-sidebar.is-drop-active {
       background-color: var(--brand-soft);
-      box-shadow: inset 0 0 0 2px dashed var(--brand-solid);
+      outline: 2px dashed var(--brand-solid);
+      outline-offset: -3px;
     }
     .ls-tree-head {
       height: 34px;
@@ -1881,13 +1882,14 @@ __PDF_JS_CORE__
       height: 27px;
       padding-right: 4px;
       border-radius: 6px;
+      border: 1px solid transparent;
       font-family: var(--font-sans);
       font-size: 12px;
       color: var(--text-secondary);
       cursor: pointer;
       position: relative;
       user-select: none;
-      transition: background-color 110ms ease, color 110ms ease;
+      transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
     }
     .ls-tree-row:hover {
       background-color: var(--bg-elevated);
@@ -1899,7 +1901,17 @@ __PDF_JS_CORE__
       font-weight: 600;
     }
     .ls-tree-row.is-selected-dir {
-      box-shadow: inset 2px 0 0 var(--brand-solid);
+      background-color: var(--brand-soft);
+      border-color: var(--brand-border);
+      color: var(--text-primary);
+    }
+    .ls-tree-row.is-dragging {
+      opacity: 0.45;
+    }
+    .ls-tree-row.is-drop-target {
+      background-color: var(--brand-soft);
+      border: 1px dashed var(--brand-solid);
+      color: var(--brand-text);
     }
     .ls-tree-row-name {
       flex: 1;
@@ -1958,13 +1970,68 @@ __PDF_JS_CORE__
       color: var(--text-muted);
       font-style: italic;
     }
-    .ls-tree-foot {
-      padding: 6px 8px;
-      border-top: 1px solid var(--border-subtle);
+
+    /* Right-Click Context Menu for Project File Tree */
+    .ls-ctx-menu {
+      position: fixed;
+      min-width: 196px;
+      max-width: 240px;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 5px;
+      box-shadow: var(--shadow-lg);
+      z-index: 95;
+      animation: lsPopIn 100ms ease-out;
+    }
+    .ls-ctx-head {
+      padding: 5px 9px 6px 9px;
+      font-family: var(--font-mono);
       font-size: 10.5px;
+      font-weight: 600;
       color: var(--text-muted);
-      text-align: center;
+      border-bottom: 1px solid var(--border-subtle);
+      margin-bottom: 4px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ls-ctx-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 9px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 110ms ease, color 110ms ease;
+    }
+    .ls-ctx-item:hover {
+      background-color: var(--bg-elevated-hover);
+      color: var(--brand-text);
+    }
+    .ls-ctx-item.is-danger {
+      color: var(--danger-text);
+    }
+    .ls-ctx-item.is-danger:hover {
+      background-color: var(--danger-soft);
+      color: var(--danger-text);
+    }
+    .ls-ctx-item svg {
       flex-shrink: 0;
+      opacity: 0.85;
+    }
+    .ls-ctx-sep {
+      height: 1px;
+      background-color: var(--border-subtle);
+      margin: 4px 4px;
     }
     .ls-tree-toggle-btn {
       width: 26px;
@@ -2488,7 +2555,7 @@ __PDF_JS_CORE__
                   <button onclick="openCreateFolderModal()" class="ls-tree-tool-btn" title="New folder (e.g. figures, sections)" aria-label="New folder">
                     <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/><path stroke-linecap="round" stroke-linejoin="round" d="M12 11v6m-3-3h6"/></svg>
                   </button>
-                  <button onclick="triggerAssetUpload()" class="ls-tree-tool-btn" title="Upload images / figures or .tex files" aria-label="Upload files or figures">
+                  <button id="treeUploadBtn" onclick="triggerAssetUpload()" class="ls-tree-tool-btn" title="Upload files to root folder" aria-label="Upload files">
                     <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0-12L8 8m4-4l4 4"/></svg>
                   </button>
                   <button onclick="refreshProjectTree()" class="ls-tree-tool-btn" title="Refresh file tree" aria-label="Refresh file tree">
@@ -2496,9 +2563,9 @@ __PDF_JS_CORE__
                   </button>
                 </div>
               </div>
-              <input type="file" id="assetUploadInput" multiple accept=".png,.jpg,.jpeg,.gif,.webp,.svg,.pdf,.eps,.bmp,.tif,.tiff,.tex,.bib,.sty,.cls,.txt" class="hidden" onchange="handleAssetUploadInput(this.files)" />
+              <input type="file" id="assetUploadInput" multiple class="hidden" onchange="handleAssetUploadInput(this.files)" />
+              <input type="file" id="folderUploadInput" webkitdirectory directory multiple class="hidden" onchange="handleFolderUploadInput(this.files)" />
               <div id="fileTreeList" role="tree" aria-label="Project structure" class="ls-tree-list"></div>
-              <div class="ls-tree-foot">Drop images here &rarr; <code style="font-family:var(--font-mono); color:var(--brand-text);">figures/</code></div>
             </aside>
 
             <div class="ls-editor-main">
@@ -2629,6 +2696,9 @@ __PDF_JS_CORE__
       </div>
     </div>
   </div>
+
+  <!-- File Tree Right-Click Context Menu -->
+  <div id="treeContextMenu" role="menu" class="ls-ctx-menu hidden" aria-label="File explorer actions"></div>
 
   <!-- MODAL 4: Create File / Create Folder / Rename Entry Modal -->
   <div id="entryModal" class="ls-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="entryModalTitle" onclick="if(event.target===this) closeEntryModal()">
@@ -2787,6 +2857,8 @@ __PDF_JS_CORE__
     let currentTreeHash = __TREE_HASH__;
     let expandedFolders = new Set(['figures', 'sections', 'tables']);
     let selectedFolder = '';
+    let uploadTargetFolder = '';
+    let dragEntryPath = '';
     let activeAssetPath = null;
     let entryModalState = { mode: 'file', path: '' };
     let entryDeleteTarget = '';
@@ -3213,6 +3285,10 @@ __PDF_JS_CORE__
             if (btn) btn.setAttribute('aria-expanded', 'false');
           }
         }
+        const ctxMenu = document.getElementById('treeContextMenu');
+        if (ctxMenu && !ctxMenu.classList.contains('hidden') && !ctxMenu.contains(e.target)) {
+          hideTreeContextMenu();
+        }
       });
 
       document.addEventListener('keydown', (e) => {
@@ -3222,6 +3298,7 @@ __PDF_JS_CORE__
           if (currentView === 'studio') triggerCompile(false);
         }
         if (e.key === 'Escape') {
+          hideTreeContextMenu();
           closeRenameModal();
           closeDeleteModal();
           closeNewProjectModal();
@@ -3932,6 +4009,20 @@ __PDF_JS_CORE__
     /* =====================================================================
        OVERLEAF-STYLE COLLAPSIBLE FILE TREE & ASSET MANAGER
        ===================================================================== */
+    function updateTreeUploadButtonHint() {
+      const btn = document.getElementById('treeUploadBtn');
+      if (!btn) return;
+      const dest = selectedFolder ? `${selectedFolder}/` : 'root folder';
+      btn.setAttribute('title', `Upload files to ${dest}`);
+      btn.setAttribute('aria-label', `Upload files to ${dest}`);
+    }
+
+    function clearTreeDropIndicators() {
+      const sidebar = document.getElementById('fileTreeSidebar');
+      if (sidebar) sidebar.classList.remove('is-drop-active');
+      document.querySelectorAll('#fileTreeList .is-drop-target').forEach((el) => el.classList.remove('is-drop-target'));
+    }
+
     function initFileTree() {
       try {
         const saved = window.localStorage.getItem('latexStudioTreeOpen');
@@ -3942,15 +4033,55 @@ __PDF_JS_CORE__
         fileTreeOpen = window.innerWidth >= 1024;
       }
       applyFileTreeVisibility();
+      updateTreeUploadButtonHint();
       renderFileTree();
 
       const sidebar = document.getElementById('fileTreeSidebar');
+      const list = document.getElementById('fileTreeList');
+
+      if (list) {
+        // Clicking empty space in Files sidebar deselects any folder (so toolbar Upload targets root)
+        list.addEventListener('click', (e) => {
+          if (e.target === list) {
+            selectedFolder = '';
+            updateTreeUploadButtonHint();
+            renderFileTree();
+          }
+        });
+        // Right-clicking empty space opens root context menu
+        list.addEventListener('contextmenu', (e) => {
+          if (e.target === list || !e.target.closest('.ls-tree-row')) {
+            e.preventDefault();
+            selectedFolder = '';
+            updateTreeUploadButtonHint();
+            renderFileTree();
+            openTreeContextMenu(e, { type: 'root', path: '' });
+          }
+        });
+        list.addEventListener('scroll', hideTreeContextMenu);
+      }
+
       if (sidebar) {
         ['dragenter', 'dragover'].forEach((evt) => {
           sidebar.addEventListener(evt, (e) => {
             e.preventDefault();
             e.stopPropagation();
-            sidebar.classList.add('is-drop-active');
+            if (e.dataTransfer) {
+              e.dataTransfer.dropEffect = dragEntryPath ? 'move' : 'copy';
+            }
+            const folderRow = e.target && e.target.closest ? e.target.closest('.ls-tree-row[data-node-type="dir"]') : null;
+            if (folderRow) {
+              sidebar.classList.remove('is-drop-active');
+              document.querySelectorAll('#fileTreeList .is-drop-target').forEach((el) => {
+                if (el !== folderRow) el.classList.remove('is-drop-target');
+              });
+              if (!dragEntryPath || folderRow.dataset.path !== dragEntryPath) {
+                folderRow.classList.add('is-drop-target');
+              }
+            } else {
+              document.querySelectorAll('#fileTreeList .is-drop-target').forEach((el) => el.classList.remove('is-drop-target'));
+              sidebar.classList.add('is-drop-active');
+            }
           });
         });
         ['dragleave', 'drop'].forEach((evt) => {
@@ -3958,17 +4089,33 @@ __PDF_JS_CORE__
             e.preventDefault();
             e.stopPropagation();
             if (evt === 'drop' || !sidebar.contains(e.relatedTarget)) {
-              sidebar.classList.remove('is-drop-active');
+              clearTreeDropIndicators();
             }
           });
         });
-        sidebar.addEventListener('drop', (e) => {
-          const files = e.dataTransfer && e.dataTransfer.files;
-          if (files && files.length > 0) {
-            uploadFilesToProject(files, selectedFolder || 'figures');
+        sidebar.addEventListener('drop', async (e) => {
+          clearTreeDropIndicators();
+          const folderRow = e.target && e.target.closest ? e.target.closest('.ls-tree-row[data-node-type="dir"]') : null;
+          // Empty area drop always targets root (''), folder row drop targets that folder!
+          const targetFolder = folderRow ? (folderRow.dataset.path || '') : '';
+
+          // 1. Internal drag-and-drop move (file or folder -> target folder or root)
+          const internalPath = dragEntryPath || (e.dataTransfer ? e.dataTransfer.getData('application/x-ls-entry') : '');
+          dragEntryPath = '';
+          if (internalPath) {
+            await moveEntryToFolder(internalPath, targetFolder);
+            return;
+          }
+
+          // 2. External PC drag-and-drop (files AND nested folders via webkitGetAsEntry)
+          const items = await collectDroppedItems(e.dataTransfer);
+          if (items.length > 0) {
+            await uploadEntriesToProject(items, targetFolder);
           }
         });
       }
+
+      window.addEventListener('blur', hideTreeContextMenu);
     }
 
     function applyFileTreeVisibility() {
@@ -3986,6 +4133,7 @@ __PDF_JS_CORE__
 
     function toggleFileTree() {
       fileTreeOpen = !fileTreeOpen;
+      hideTreeContextMenu();
       applyFileTreeVisibility();
       try { window.localStorage.setItem('latexStudioTreeOpen', fileTreeOpen ? '1' : '0'); } catch (e) {}
       requestAnimationFrame(() => {
@@ -4017,7 +4165,29 @@ __PDF_JS_CORE__
       if (kind === 'pdf') {
         return '<svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="color:var(--danger-text); flex-shrink:0;" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7 21h10a2 2 0 002-2V9l-5-5H7a2 2 0 00-2 2v13a2 2 0 002 2z"/></svg>';
       }
+      if (kind === 'data') {
+        return '<svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="color:var(--success-text); flex-shrink:0;" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>';
+      }
+      if (kind === 'font') {
+        return '<svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="color:#f472b6; flex-shrink:0;" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 19L12 5l6 14M8.5 14h7"/></svg>';
+      }
       return '<svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="color:var(--text-muted); flex-shrink:0;" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/></svg>';
+    }
+
+    function onTreeDragStart(e, el) {
+      dragEntryPath = el.dataset.path || '';
+      if (e.dataTransfer) {
+        e.dataTransfer.setData('application/x-ls-entry', dragEntryPath);
+        e.dataTransfer.setData('text/plain', dragEntryPath);
+        e.dataTransfer.effectAllowed = 'move';
+      }
+      el.classList.add('is-dragging');
+    }
+
+    function onTreeDragEnd(el) {
+      dragEntryPath = '';
+      if (el) el.classList.remove('is-dragging');
+      clearTreeDropIndicators();
     }
 
     function renderTreeNodes(nodes, depth) {
@@ -4033,7 +4203,7 @@ __PDF_JS_CORE__
                 : `<div class="ls-tree-empty-hint">Empty folder</div>`)
             : '';
           return `
-            <div role="treeitem" aria-expanded="${isOpen}" class="ls-tree-row${isSel ? ' is-selected-dir' : ''}" style="padding-left:${padLeft}px;" data-path="${escapeHtml(node.path)}" onclick="onTreeFolderClick(this.dataset.path)">
+            <div role="treeitem" aria-expanded="${isOpen}" draggable="true" data-node-type="dir" class="ls-tree-row${isSel ? ' is-selected-dir' : ''}" style="padding-left:${padLeft}px;" data-path="${escapeHtml(node.path)}" onclick="onTreeFolderClick(this.dataset.path)" oncontextmenu="onTreeRowContextMenu(event, this)" ondragstart="onTreeDragStart(event, this)" ondragend="onTreeDragEnd(this)">
               <span class="ls-tree-chevron${isOpen ? ' is-open' : ''}" aria-hidden="true">
                 <svg width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
               </span>
@@ -4060,7 +4230,7 @@ __PDF_JS_CORE__
               <svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
             </button>`;
           return `
-            <div role="treeitem" aria-selected="${isActive}" class="ls-tree-row${isActive ? ' is-active' : ''}" style="padding-left:${padLeft + 14}px;" data-path="${escapeHtml(node.path)}" data-kind="${escapeHtml(node.kind || 'file')}" data-size="${node.size || 0}" data-editable="${node.editable ? '1' : '0'}" onclick="onTreeFileClick(this.dataset.path, this.dataset.kind, Number(this.dataset.size||0), this.dataset.editable==='1')">
+            <div role="treeitem" aria-selected="${isActive}" draggable="true" data-node-type="file" class="ls-tree-row${isActive ? ' is-active' : ''}" style="padding-left:${padLeft + 14}px;" data-path="${escapeHtml(node.path)}" data-kind="${escapeHtml(node.kind || 'file')}" data-size="${node.size || 0}" data-editable="${node.editable ? '1' : '0'}" onclick="onTreeFileClick(this.dataset.path, this.dataset.kind, Number(this.dataset.size||0), this.dataset.editable==='1')" oncontextmenu="onTreeRowContextMenu(event, this)" ondragstart="onTreeDragStart(event, this)" ondragend="onTreeDragEnd(this)">
               ${getTreeIcon(node.kind || 'file', false)}
               <span class="ls-tree-row-name" title="${escapeHtml(node.path)} (${formatFileSize(node.size || 0)})">${escapeHtml(node.name)}</span>
               ${dirtyDot}
@@ -4079,6 +4249,7 @@ __PDF_JS_CORE__
     function renderFileTree() {
       const list = document.getElementById('fileTreeList');
       if (!list) return;
+      updateTreeUploadButtonHint();
       if (!projectTree || !projectTree.length) {
         list.innerHTML = '<div class="ls-tree-empty-hint" style="padding-left:10px;">No files found.</div>';
         return;
@@ -4111,6 +4282,188 @@ __PDF_JS_CORE__
         return;
       }
       showToast("Binary / Non-Editable File", filePath, false);
+    }
+
+    /* =====================================================================
+       RIGHT-CLICK CONTEXT MENU (Root, Folder, File)
+       ===================================================================== */
+    function hideTreeContextMenu() {
+      const menu = document.getElementById('treeContextMenu');
+      if (menu) menu.classList.add('hidden');
+    }
+
+    function onTreeRowContextMenu(e, el) {
+      e.preventDefault();
+      e.stopPropagation();
+      const type = el.dataset.nodeType || 'file';
+      const relPath = el.dataset.path || '';
+      if (type === 'dir') {
+        selectedFolder = relPath;
+        renderFileTree();
+      }
+      openTreeContextMenu(e, {
+        type,
+        path: relPath,
+        kind: el.dataset.kind || 'file',
+        size: Number(el.dataset.size || 0),
+        editable: el.dataset.editable === '1',
+      });
+    }
+
+    function ctxIcon(d) {
+      return `<svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+    }
+
+    function openTreeContextMenu(e, target) {
+      const menu = document.getElementById('treeContextMenu');
+      if (!menu) return;
+
+      const items = [];
+      const addBtn = (label, iconSvg, actionFn, danger = false) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.setAttribute('role', 'menuitem');
+        b.className = 'ls-ctx-item' + (danger ? ' is-danger' : '');
+        b.innerHTML = `${ctxIcon(iconSvg)}<span>${escapeHtml(label)}</span>`;
+        b.onclick = () => { hideTreeContextMenu(); actionFn(); };
+        items.push(b);
+      };
+      const addSep = () => {
+        const s = document.createElement('div');
+        s.className = 'ls-ctx-sep';
+        items.push(s);
+      };
+
+      const icFile = '<path stroke-linecap="round" stroke-linejoin="round" d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path stroke-linecap="round" stroke-linejoin="round" d="M14 2v6h6"/>';
+      const icFolder = '<path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>';
+      const icUpload = '<path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0-12L8 8m4-4l4 4"/>';
+      const icRename = '<path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/>';
+      const icDelete = '<path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>';
+      const icRefresh = '<path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>';
+      const icMove = '<path stroke-linecap="round" stroke-linejoin="round" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"/>';
+      const icCopy = '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>';
+
+      menu.innerHTML = '';
+      const head = document.createElement('div');
+      head.className = 'ls-ctx-head';
+      head.textContent = target.type === 'root' ? 'Project Root (/)' : target.path;
+      menu.appendChild(head);
+
+      if (target.type === 'root') {
+        addBtn('New File', icFile, () => openCreateFileModal(''));
+        addBtn('New Folder', icFolder, () => openCreateFolderModal(''));
+        addSep();
+        addBtn('Upload Files', icUpload, () => triggerAssetUpload(''));
+        addBtn('Upload Folder', icFolder, () => triggerFolderUpload(''));
+        addSep();
+        addBtn('Refresh Tree', icRefresh, () => refreshProjectTree());
+      } else if (target.type === 'dir') {
+        addBtn('New File Here', icFile, () => openCreateFileModal(target.path));
+        addBtn('New Subfolder', icFolder, () => openCreateFolderModal(target.path));
+        addSep();
+        addBtn('Upload Files Here', icUpload, () => triggerAssetUpload(target.path));
+        addBtn('Upload Folder Here', icFolder, () => triggerFolderUpload(target.path));
+        addSep();
+        addBtn('Rename', icRename, () => openRenameEntryModal(target.path));
+        if (target.path.includes('/')) {
+          addBtn('Move to Root', icMove, () => moveEntryToFolder(target.path, ''));
+        }
+        addBtn('Delete Folder', icDelete, () => openDeleteEntryModal(target.path), true);
+      } else {
+        if (target.editable || target.kind === 'image' || target.kind === 'pdf') {
+          addBtn(target.editable ? 'Open in Editor' : 'Preview', icFile, () => onTreeFileClick(target.path, target.kind, target.size, target.editable));
+        }
+        addBtn(
+          (target.kind === 'image' || target.kind === 'pdf') ? 'Copy \\includegraphics' : 'Copy Path',
+          icCopy,
+          () => {
+            const snippet = (target.kind === 'image' || target.kind === 'pdf')
+              ? `\\includegraphics[width=\\linewidth]{${target.path}}`
+              : target.path;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(snippet).catch(() => {});
+            }
+            showToast('Copied!', snippet, false);
+          }
+        );
+        addSep();
+        addBtn('Rename', icRename, () => openRenameEntryModal(target.path));
+        if (target.path.includes('/')) {
+          addBtn('Move to Root', icMove, () => moveEntryToFolder(target.path, ''));
+        }
+        if (target.path !== 'main.tex') {
+          addBtn('Delete', icDelete, () => openDeleteEntryModal(target.path), true);
+        }
+      }
+
+      items.forEach((el) => menu.appendChild(el));
+      menu.classList.remove('hidden');
+
+      const rect = menu.getBoundingClientRect();
+      const maxX = Math.max(8, window.innerWidth - rect.width - 8);
+      const maxY = Math.max(8, window.innerHeight - rect.height - 8);
+      menu.style.left = Math.min(Math.max(8, e.clientX), maxX) + 'px';
+      menu.style.top = Math.min(Math.max(8, e.clientY), maxY) + 'px';
+    }
+
+    async function moveEntryToFolder(sourcePath, targetFolder) {
+      if (!backendOnline) {
+        showErrorDrawer("Backend server offline. Start LaTeX Studio server to move files or folders.");
+        return;
+      }
+      if (!sourcePath) return;
+      const dest = (targetFolder || '').replace(/\\\\/g, '/').replace(/^\\/+|\\/+$/g, '');
+      try {
+        const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/entries/move`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ source_path: sourcePath, target_folder: dest })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Move failed');
+        if (!data.moved) return;
+
+        projectTree = data.tree || projectTree;
+        currentTreeHash = data.tree_hash || currentTreeHash;
+        projectFiles = data.files || projectFiles;
+
+        // Remap cached open buffers / hashes / dirty flags cleanly for single file OR moved folder subtree
+        const oldP = data.old_path;
+        const newP = data.new_path;
+        const remapDict = (dict) => {
+          const out = {};
+          for (const k of Object.keys(dict)) {
+            if (k === oldP) out[newP] = dict[k];
+            else if (k.startsWith(oldP + '/')) out[newP + k.slice(oldP.length)] = dict[k];
+            else out[k] = dict[k];
+          }
+          return out;
+        };
+        fileContents = remapDict(fileContents);
+        diskHashes = remapDict(diskHashes);
+        dirtyFiles = remapDict(dirtyFiles);
+
+        if (activeFile === oldP) activeFile = newP;
+        else if (activeFile.startsWith(oldP + '/')) activeFile = newP + activeFile.slice(oldP.length);
+        document.getElementById('currentFileNameBadge').innerText = activeFile;
+
+        if (activeAssetPath === oldP) activeAssetPath = newP;
+        else if (activeAssetPath && activeAssetPath.startsWith(oldP + '/')) activeAssetPath = newP + activeAssetPath.slice(oldP.length);
+        if (activeAssetPath) {
+          const pathEl = document.getElementById('assetPreviewPath');
+          if (pathEl) pathEl.textContent = activeAssetPath;
+        }
+
+        if (selectedFolder === oldP) selectedFolder = newP;
+        else if (selectedFolder.startsWith(oldP + '/')) selectedFolder = newP + selectedFolder.slice(oldP.length);
+
+        if (dest) expandedFolders.add(dest);
+        renderEditorTabs();
+        renderFileTree();
+        showToast('Moved!', `${oldP} → ${dest ? dest + '/' : 'root'}`, false);
+      } catch (err) {
+        showErrorDrawer('Move failed: ' + err.message);
+      }
     }
 
     function openAssetPreview(relPath, kind, size) {
@@ -4178,23 +4531,25 @@ __PDF_JS_CORE__
       } catch (err) {}
     }
 
-    function openCreateFileModal() {
+    function openCreateFileModal(explicitFolder) {
+      const baseFolder = explicitFolder !== undefined ? explicitFolder : selectedFolder;
       entryModalState = { mode: 'file', path: '' };
       document.getElementById('entryModalTitleText').innerText = 'New File';
       document.getElementById('entryModalLabel').innerText = 'File Path (e.g. sections/intro.tex)';
       document.getElementById('entryModalHelp').innerText = 'Defaults to .tex if no extension is provided. Parent folders are created automatically.';
       document.getElementById('submitEntryModalBtn').innerText = 'Create File';
-      document.getElementById('entryModalInput').value = selectedFolder ? `${selectedFolder}/` : '';
+      document.getElementById('entryModalInput').value = baseFolder ? `${baseFolder}/` : '';
       openModalEl('entryModal', 'entryModalInput');
     }
 
-    function openCreateFolderModal() {
+    function openCreateFolderModal(explicitFolder) {
+      const baseFolder = explicitFolder !== undefined ? explicitFolder : selectedFolder;
       entryModalState = { mode: 'folder', path: '' };
       document.getElementById('entryModalTitleText').innerText = 'New Folder';
       document.getElementById('entryModalLabel').innerText = 'Folder Name or Path';
       document.getElementById('entryModalHelp').innerText = 'Example: figures, sections, or sections/appendix.';
       document.getElementById('submitEntryModalBtn').innerText = 'Create Folder';
-      document.getElementById('entryModalInput').value = selectedFolder ? `${selectedFolder}/` : '';
+      document.getElementById('entryModalInput').value = baseFolder ? `${baseFolder}/` : '';
       openModalEl('entryModal', 'entryModalInput');
     }
 
@@ -4334,8 +4689,18 @@ __PDF_JS_CORE__
       }
     }
 
-    function triggerAssetUpload() {
+    function triggerAssetUpload(explicitFolder) {
+      uploadTargetFolder = explicitFolder !== undefined ? explicitFolder : (selectedFolder || '');
       const inp = document.getElementById('assetUploadInput');
+      if (inp) {
+        inp.value = '';
+        inp.click();
+      }
+    }
+
+    function triggerFolderUpload(explicitFolder) {
+      uploadTargetFolder = explicitFolder !== undefined ? explicitFolder : (selectedFolder || '');
+      const inp = document.getElementById('folderUploadInput');
       if (inp) {
         inp.value = '';
         inp.click();
@@ -4344,7 +4709,61 @@ __PDF_JS_CORE__
 
     function handleAssetUploadInput(fileList) {
       if (!fileList || !fileList.length) return;
-      uploadFilesToProject(fileList, selectedFolder || 'figures');
+      const items = Array.from(fileList).map((f) => ({ file: f, relativePath: f.name }));
+      uploadEntriesToProject(items, uploadTargetFolder || '');
+    }
+
+    function handleFolderUploadInput(fileList) {
+      if (!fileList || !fileList.length) return;
+      const items = Array.from(fileList).map((f) => ({
+        file: f,
+        relativePath: (f.webkitRelativePath || f.name).replace(/\\\\/g, '/'),
+      }));
+      uploadEntriesToProject(items, uploadTargetFolder || '');
+    }
+
+    function readEntryRecursive(entry, prefix) {
+      return new Promise((resolve) => {
+        if (!entry) return resolve([]);
+        if (entry.isFile) {
+          entry.file(
+            (file) => resolve([{ file, relativePath: prefix ? `${prefix}/${file.name}` : file.name }]),
+            () => resolve([])
+          );
+        } else if (entry.isDirectory) {
+          const reader = entry.createReader();
+          const dirPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+          const allEntries = [];
+          const readBatch = () => {
+            reader.readEntries(async (batch) => {
+              if (!batch || batch.length === 0) {
+                const nested = await Promise.all(allEntries.map((child) => readEntryRecursive(child, dirPrefix)));
+                resolve(nested.flat());
+                return;
+              }
+              allEntries.push(...batch);
+              readBatch();
+            }, () => resolve([]));
+          };
+          readBatch();
+        } else {
+          resolve([]);
+        }
+      });
+    }
+
+    async function collectDroppedItems(dataTransfer) {
+      if (!dataTransfer) return [];
+      const dtItems = dataTransfer.items ? Array.from(dataTransfer.items) : [];
+      const entries = dtItems
+        .map((it) => (it && typeof it.webkitGetAsEntry === 'function') ? it.webkitGetAsEntry() : null)
+        .filter(Boolean);
+      if (entries.length > 0) {
+        const chunks = await Promise.all(entries.map((en) => readEntryRecursive(en, '')));
+        return chunks.flat();
+      }
+      const files = dataTransfer.files ? Array.from(dataTransfer.files) : [];
+      return files.map((f) => ({ file: f, relativePath: f.name }));
     }
 
     function readFileAsBase64(file) {
@@ -4356,19 +4775,22 @@ __PDF_JS_CORE__
       });
     }
 
-    async function uploadFilesToProject(fileList, targetFolder) {
+    async function uploadEntriesToProject(items, targetFolder) {
       if (!backendOnline) {
-        showErrorDrawer("Backend server offline. Start LaTeX Studio server to upload figures or files.");
+        showErrorDrawer("Backend server offline. Start LaTeX Studio server to upload files or folders.");
         return;
       }
-      const arr = Array.from(fileList);
+      const folder = (targetFolder || '').replace(/\\\\/g, '/').replace(/^\\/+|\\/+$/g, '');
       try {
         const payloadFiles = [];
-        for (const f of arr) {
-          const b64 = await readFileAsBase64(f);
-          payloadFiles.push({ name: f.name, data_base64: b64 });
+        for (const it of items) {
+          const b64 = await readFileAsBase64(it.file);
+          payloadFiles.push({
+            name: it.file.name,
+            relative_path: it.relativePath || it.file.name,
+            data_base64: b64,
+          });
         }
-        const folder = targetFolder || 'figures';
         const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/files/upload`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -4379,21 +4801,39 @@ __PDF_JS_CORE__
         projectTree = data.tree || projectTree;
         currentTreeHash = data.tree_hash || currentTreeHash;
         projectFiles = data.files || projectFiles;
-        expandedFolders.add(folder);
-        selectedFolder = folder;
+        if (folder) {
+          expandedFolders.add(folder);
+          selectedFolder = folder;
+        }
+        // Auto-expand top-level uploaded subfolders so user immediately sees uploaded folder contents
+        if (data.saved && data.saved.length) {
+          for (const rel of data.saved) {
+            const parts = rel.split('/');
+            if (parts.length > 1) expandedFolders.add(parts.slice(0, -1).join('/'));
+          }
+        }
         renderEditorTabs();
         renderFileTree();
         if (data.saved && data.saved.length) {
-          showToast(`Uploaded ${data.saved.length} file${data.saved.length > 1 ? 's' : ''}!`, data.saved.join(', '), false);
+          const destLabel = folder ? `${folder}/` : 'root/';
+          showToast(
+            `Uploaded ${data.saved.length} item${data.saved.length > 1 ? 's' : ''} to ${destLabel}`,
+            data.saved.length === 1 ? data.saved[0] : `${data.saved[0]} (+${data.saved.length - 1} more)`,
+            false
+          );
         }
         if (data.skipped && data.skipped.length) {
-          showErrorDrawer(`Skipped unsupported or oversized files: ${data.skipped.join(', ')}`);
+          showErrorDrawer(`Skipped restricted or oversized files: ${data.skipped.join(', ')}`);
         }
-        // Pull newly uploaded text files into editor contents cleanly
         await checkDiskSync();
       } catch (err) {
         showErrorDrawer("Upload failed: " + err.message);
       }
+    }
+
+    async function uploadFilesToProject(fileList, targetFolder) {
+      const items = Array.from(fileList || []).map((f) => ({ file: f, relativePath: f.name }));
+      return uploadEntriesToProject(items, targetFolder || '');
     }
 
     /* =====================================================================
