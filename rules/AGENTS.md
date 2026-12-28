@@ -17,8 +17,8 @@ Whenever the user asks to write, edit, format, compile, or view LaTeX documents,
 
 2. **Workspace Location**:
    - Projects are stored under `<workspace_root>/projects/<project_name>/` (or `<workspace_root>/<project_name>/`). When calling MCP tools (`create_latex_project`, `list_latex_projects`), ALWAYS pass `workspace_dir="<workspace_root>"` so projects are created inside the active workspace instead of a fallback folder.
-   - Each project contains: `main.tex`, `references.bib`, optional subdirectories like `sections/`, and a `figures/` folder. The studio exposes dynamic scrollable tabs for all editable project text files (`.tex`, `.bib`, `.sty`, `.cls`, `.bst`, etc.).
-   - Any uploaded figures or images should be saved in `figures/` and referenced via `\includegraphics[...]{figures/<filename>}`.
+   - Each project contains: `main.tex`, `references.bib`, optional subdirectories like `sections/`, and a `figures/` folder. The studio exposes both an **Overleaf-style collapsible File Tree Explorer** (showing nested folders/files/images with create/rename/delete/upload/drag-drop/preview) and dynamic scrollable tabs for all editable project text files (`.tex`, `.bib`, `.sty`, `.cls`, `.bst`, etc.).
+   - **MANDATORY**: Whenever you generate, download, copy, or add any figure/image/plot to a project, ALWAYS save it directly inside `<project_dir>/figures/<filename>` (creating `figures/` if missing) and reference it via `\includegraphics[...]{figures/<filename>}`. The open studio detects `tree_hash` changes automatically within 3 seconds so the image appears live inside the `figures/` folder.
 
 3. **Disk-Sync & Optimistic Concurrency (No Stale Overwrites)**:
    - The studio polls `GET /api/projects/<project_id>/status` every 3s (and on tab focus) using SHA-256 hashes. Clean tabs automatically reload external edits and updated PDFs; dirty tabs pause auto-compile and surface a Conflict Banner (`Load Disk Version` / `Overwrite Disk`) backed by `HTTP 409` on `POST /api/compile`.

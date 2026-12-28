@@ -178,6 +178,28 @@ class OpenExplorerRequest(BaseModel):
     file_type: str = "zip"
     project_id: str
 
+class CreateFileRequest(BaseModel):
+    path: str
+    content: str = ""
+
+class CreateFolderRequest(BaseModel):
+    path: str
+
+class UploadAssetItem(BaseModel):
+    name: str
+    data_base64: str
+
+class UploadFilesRequest(BaseModel):
+    folder: str = "figures"
+    files: List[UploadAssetItem]
+
+class RenameEntryRequest(BaseModel):
+    path: str
+    new_name: str
+
+class DeleteEntryRequest(BaseModel):
+    path: str
+
 def _resolve_project_dir(project_id: str) -> Optional[Path]:
     if not runtime_utils.is_valid_project_id(project_id):
         return None
@@ -330,11 +352,13 @@ def get_project_status(project_id: str):
         file_mtimes[rel] = st["mtime"]
 
     pdf_st = runtime_utils.get_file_state(p_dir / "main.pdf")
+    tree = runtime_utils.list_project_tree(p_dir)
     return {
         "id": p_dir.name,
         "files": file_names,
         "file_hashes": file_hashes,
         "file_mtimes": file_mtimes,
+        "tree_hash": runtime_utils.compute_tree_signature(tree),
         "pdf_hash": pdf_st["hash"],
         "pdf_mtime": pdf_st["mtime"],
         "has_pdf": pdf_st["exists"],
@@ -572,6 +596,7 @@ def get_project(project_id: str):
     fig_dir = p_dir / "figures"
     if fig_dir.exists():
         figures = sorted(f.name for f in fig_dir.iterdir() if f.is_file())
+    tree = runtime_utils.list_project_tree(p_dir)
 
     return {
         "id": canonical_id,
@@ -582,6 +607,8 @@ def get_project(project_id: str):
         "file_contents": files,
         "file_hashes": file_hashes,
         "file_mtimes": file_mtimes,
+        "tree": tree,
+        "tree_hash": runtime_utils.compute_tree_signature(tree),
         "pdf_base64": pdf_base64,
         "pdf_hash": pdf_hash,
         "pdf_mtime": pdf_mtime,
@@ -589,6 +616,248 @@ def get_project(project_id: str):
         "page_count": page_count,
         "downloads_dir": str(PRIMARY_DOWNLOADS_DIR),
     }
+
+@app.get("/api/projects/{project_id}/tree")
+def get_project_tree(project_id: str):
+    """Returns Overleaf-style nested file & folder tree for the project."""
+    global last_heartbeat_time
+    last_heartbeat_time = time.time()
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
+        raise HTTPException(status_code=404, detail="Project not found")
+    tree = runtime_utils.list_project_tree(p_dir)
+    return {
+        "id": p_dir.name,
+        "tree": tree,
+        "tree_hash": runtime_utils.compute_tree_signature(tree),
+    }
+
+@app.post("/api/projects/{project_id}/files/create")
+def create_project_file(project_id: str, req: CreateFileRequest):
+    """Creates a new editable file (and parent folders if needed) inside the project."""
+    global last_heartbeat_time
+    last_heartbeat_time = time.time()
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    raw_path = (req.path or "").strip()
+    if not raw_path:
+        raise HTTPException(status_code=400, detail="File path cannot be empty")
+    # Default to .tex when user types a bare name without extension
+    if "." not in Path(raw_path.replace("\\", "/")).name:
+        raw_path = raw_path + ".tex"
+
+    target = runtime_utils.resolve_safe_project_file(p_dir, raw_path)
+    if not target:
+        raise HTTPException(status_code=400, detail="Invalid file path or unsupported extension (.tex, .bib, .sty, .cls, .txt, .md, .bst, .def, .cfg)")
+    if target.exists():
+        raise HTTPException(status_code=409, detail="A file with that name already exists")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    runtime_utils.write_text_preserving_eol(target, req.content or "")
+    rel = target.relative_to(p_dir.resolve()).as_posix()
+    st = runtime_utils.get_file_state(target)
+    tree = runtime_utils.list_project_tree(p_dir)
+    file_names = runtime_utils.list_project_text_files(p_dir)
+    return {
+        "success": True,
+        "path": rel,
+        "content": req.content or "",
+        "file_hash": st["hash"],
+        "files": file_names,
+        "tree": tree,
+        "tree_hash": runtime_utils.compute_tree_signature(tree),
+    }
+
+@app.post("/api/projects/{project_id}/folders/create")
+def create_project_folder(project_id: str, req: CreateFolderRequest):
+    """Creates a folder (and nested parents) inside the project."""
+    global last_heartbeat_time
+    last_heartbeat_time = time.time()
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    target = runtime_utils.resolve_safe_project_entry(p_dir, req.path, allow_dir=True, require_allowed_ext=False)
+    if not target:
+        raise HTTPException(status_code=400, detail="Invalid folder name or path")
+    if target.exists() and target.is_file():
+        raise HTTPException(status_code=409, detail="A file with that name already exists")
+
+    target.mkdir(parents=True, exist_ok=True)
+    rel = target.relative_to(p_dir.resolve()).as_posix()
+    tree = runtime_utils.list_project_tree(p_dir)
+    return {
+        "success": True,
+        "path": rel,
+        "tree": tree,
+        "tree_hash": runtime_utils.compute_tree_signature(tree),
+    }
+
+@app.post("/api/projects/{project_id}/files/upload")
+def upload_project_files(project_id: str, req: UploadFilesRequest):
+    """Uploads images/figures or .tex/.bib files (base64 JSON, zero extra multipart dependency)."""
+    global last_heartbeat_time
+    last_heartbeat_time = time.time()
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    folder_raw = (req.folder or "").strip().strip("/").replace("\\", "/")
+    if folder_raw:
+        dest_dir = runtime_utils.resolve_safe_project_entry(p_dir, folder_raw, allow_dir=True, require_allowed_ext=False)
+        if not dest_dir:
+            raise HTTPException(status_code=400, detail="Invalid target folder")
+    else:
+        dest_dir = p_dir.resolve()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    saved_paths: List[str] = []
+    skipped: List[str] = []
+    for item in (req.files or []):
+        clean_name = Path(item.name.replace("\\", "/")).name.strip()
+        if not clean_name or clean_name.startswith(".") or clean_name in runtime_utils.ZIP_EXCLUDED_FILES:
+            skipped.append(item.name)
+            continue
+        ext = Path(clean_name).suffix.lower()
+        if ext not in runtime_utils.ALLOWED_TREE_EXTENSIONS:
+            skipped.append(item.name)
+            continue
+        target_rel = f"{dest_dir.relative_to(p_dir.resolve()).as_posix()}/{clean_name}" if dest_dir != p_dir.resolve() else clean_name
+        target = runtime_utils.resolve_safe_project_entry(p_dir, target_rel, allow_dir=False, require_allowed_ext=True)
+        if not target:
+            skipped.append(item.name)
+            continue
+        raw_b64 = item.data_base64 or ""
+        if "," in raw_b64 and raw_b64.startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        try:
+            content_bytes = base64.b64decode(raw_b64)
+        except Exception:
+            skipped.append(item.name)
+            continue
+        if len(content_bytes) > runtime_utils.MAX_UPLOAD_BYTES:
+            skipped.append(f"{item.name} (>25MB)")
+            continue
+        with open(target, "wb") as f:
+            f.write(content_bytes)
+        saved_paths.append(target.relative_to(p_dir.resolve()).as_posix())
+
+    tree = runtime_utils.list_project_tree(p_dir)
+    file_names = runtime_utils.list_project_text_files(p_dir)
+    return {
+        "success": len(saved_paths) > 0,
+        "saved": saved_paths,
+        "skipped": skipped,
+        "files": file_names,
+        "tree": tree,
+        "tree_hash": runtime_utils.compute_tree_signature(tree),
+    }
+
+@app.post("/api/projects/{project_id}/entries/rename")
+def rename_project_entry(project_id: str, req: RenameEntryRequest):
+    """Renames a file or folder strictly inside the project directory."""
+    global last_heartbeat_time
+    last_heartbeat_time = time.time()
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    src = runtime_utils.resolve_safe_project_entry(p_dir, req.path, allow_dir=True, require_allowed_ext=False)
+    if not src or not src.exists():
+        raise HTTPException(status_code=404, detail="File or folder not found")
+
+    new_name = (req.new_name or "").strip().replace("\\", "/").strip("/")
+    if not new_name or "/" in new_name or new_name in (".", "..") or new_name.startswith(".") or ":" in new_name:
+        raise HTTPException(status_code=400, detail="Invalid new name")
+
+    dst = src.parent / new_name
+    try:
+        dst.resolve().relative_to(p_dir.resolve())
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid destination path")
+
+    if src.is_file() and dst.suffix.lower() not in runtime_utils.ALLOWED_TREE_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported file extension")
+
+    is_case_only = src.name.lower() == dst.name.lower() and src.name != dst.name
+    if dst.exists() and not is_case_only:
+        raise HTTPException(status_code=409, detail="An entry with that name already exists")
+
+    try:
+        if is_case_only and os.name == "nt":
+            tmp = src.parent / f".ren_{os.getpid()}_{int(time.time() * 1000)}"
+            src.rename(tmp)
+            tmp.rename(dst)
+        else:
+            src.rename(dst)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Rename failed: {e}")
+
+    base = p_dir.resolve()
+    tree = runtime_utils.list_project_tree(p_dir)
+    file_names = runtime_utils.list_project_text_files(p_dir)
+    return {
+        "success": True,
+        "old_path": src.relative_to(base).as_posix(),
+        "new_path": dst.relative_to(base).as_posix(),
+        "files": file_names,
+        "tree": tree,
+        "tree_hash": runtime_utils.compute_tree_signature(tree),
+    }
+
+@app.post("/api/projects/{project_id}/entries/delete")
+def delete_project_entry(project_id: str, req: DeleteEntryRequest):
+    """Deletes a file or folder strictly inside the project directory."""
+    global last_heartbeat_time
+    last_heartbeat_time = time.time()
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    target = runtime_utils.resolve_safe_project_entry(p_dir, req.path, allow_dir=True, require_allowed_ext=False)
+    if not target or not target.exists():
+        raise HTTPException(status_code=404, detail="File or folder not found")
+
+    try:
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Delete failed: {e}")
+
+    tree = runtime_utils.list_project_tree(p_dir)
+    file_names = runtime_utils.list_project_text_files(p_dir)
+    return {
+        "success": True,
+        "deleted": req.path,
+        "files": file_names,
+        "tree": tree,
+        "tree_hash": runtime_utils.compute_tree_signature(tree),
+    }
+
+@app.get("/api/projects/{project_id}/assets")
+def serve_project_asset(project_id: str, path: str):
+    """Serves an image or PDF figure strictly inside the project directory for in-studio preview."""
+    import mimetypes
+    global last_heartbeat_time
+    last_heartbeat_time = time.time()
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    target = runtime_utils.resolve_safe_project_entry(p_dir, path, allow_dir=False, require_allowed_ext=True)
+    if not target or not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Asset not found")
+
+    media_type, _ = mimetypes.guess_type(str(target))
+    return FileResponse(
+        path=target,
+        media_type=media_type or "application/octet-stream",
+        headers={"Cache-Control": "no-store"},
+    )
 
 @app.get("/api/projects/{project_id}/synctex")
 def synctex_lookup(project_id: str, page: int, x: float, y: float):

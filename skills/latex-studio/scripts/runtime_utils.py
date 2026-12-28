@@ -608,6 +608,157 @@ def resolve_safe_project_file(p_dir: Path, filename: str) -> Optional[Path]:
     return target
 
 
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff"}
+ASSET_EXTENSIONS = IMAGE_EXTENSIONS | {".pdf", ".eps"}
+ALLOWED_TREE_EXTENSIONS = EDITABLE_EXTENSIONS | ASSET_EXTENSIONS
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+
+def resolve_safe_project_entry(
+    p_dir: Path,
+    rel_path: str,
+    allow_dir: bool = True,
+    require_allowed_ext: bool = False,
+) -> Optional[Path]:
+    """Resolves a relative file or folder path strictly inside p_dir (no traversal or ignored dirs)."""
+    if rel_path is None or "\x00" in rel_path:
+        return None
+    raw = str(rel_path).replace("\\", "/").strip()
+    if not raw or raw.startswith("/"):
+        return None
+    norm = raw.strip("/")
+    if not norm:
+        return None
+    parts = [pt for pt in norm.split("/") if pt]
+    if not parts:
+        return None
+    for pt in parts:
+        if pt in (".", "..") or pt.startswith(".") or pt in IGNORED_DIR_NAMES or ":" in pt:
+            return None
+    if parts[-1] in ZIP_EXCLUDED_FILES:
+        return None
+    try:
+        base = p_dir.resolve()
+        target = (base / "/".join(parts)).resolve()
+        rel = target.relative_to(base)
+        if not rel.parts:
+            return None
+    except Exception:
+        return None
+    if target.exists() and target.is_dir() and not allow_dir:
+        return None
+    if require_allowed_ext and (not target.exists() or target.is_file()):
+        ext = target.suffix.lower()
+        if ext not in ALLOWED_TREE_EXTENSIONS:
+            return None
+    return target
+
+
+def _classify_tree_file(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext == ".tex":
+        return "tex"
+    if ext == ".bib":
+        return "bib"
+    if ext in IMAGE_EXTENSIONS:
+        return "image"
+    if ext == ".pdf":
+        return "pdf"
+    if ext in EDITABLE_EXTENSIONS:
+        return "text"
+    return "asset"
+
+
+def list_project_tree(p_dir: Path) -> List[Dict]:
+    """Returns Overleaf-style nested file & folder tree for p_dir, excluding junk/build files."""
+    if not p_dir or not p_dir.exists():
+        return []
+    base = p_dir.resolve()
+
+    def build_dir(cur: Path) -> List[Dict]:
+        dir_nodes: List[Dict] = []
+        file_nodes: List[Dict] = []
+        try:
+            entries = sorted(cur.iterdir(), key=lambda e: e.name.lower())
+        except Exception:
+            return []
+
+        for entry in entries:
+            name = entry.name
+            if name.startswith(".") or name in IGNORED_DIR_NAMES:
+                continue
+            rel = entry.relative_to(base).as_posix()
+            if entry.is_dir():
+                children = build_dir(entry)
+                dir_nodes.append({
+                    "name": name,
+                    "path": rel,
+                    "type": "dir",
+                    "kind": "folder",
+                    "size": 0,
+                    "mtime": 0.0,
+                    "children": children,
+                })
+            elif entry.is_file():
+                if name in ZIP_EXCLUDED_FILES:
+                    continue
+                ext = entry.suffix.lower()
+                if ext in ZIP_EXCLUDED_EXTENSIONS:
+                    continue
+                # Hide compiled root main.pdf (shown in live preview), keep figures/*.pdf
+                if cur == base and name.lower() == "main.pdf":
+                    continue
+                if ext not in ALLOWED_TREE_EXTENSIONS:
+                    continue
+                try:
+                    st = entry.stat()
+                    sz, mt = st.st_size, st.st_mtime
+                except Exception:
+                    sz, mt = 0, 0.0
+                file_nodes.append({
+                    "name": name,
+                    "path": rel,
+                    "type": "file",
+                    "kind": _classify_tree_file(entry),
+                    "size": sz,
+                    "mtime": mt,
+                    "editable": ext in EDITABLE_EXTENSIONS and sz <= MAX_EDITABLE_FILE_BYTES,
+                })
+
+        # Order folders first (figures, sections, then alpha), then pinned files (main.tex, references.bib)
+        def dir_key(n: Dict):
+            order = {"figures": 0, "sections": 1, "tables": 2}
+            return (order.get(n["name"].lower(), 10), n["name"].lower())
+
+        def file_key(n: Dict):
+            if cur == base:
+                if n["name"] == "main.tex":
+                    return (0, "")
+                if n["name"] == "references.bib":
+                    return (1, "")
+            return (10, n["name"].lower())
+
+        dir_nodes.sort(key=dir_key)
+        file_nodes.sort(key=file_key)
+        return dir_nodes + file_nodes
+
+    return build_dir(base)
+
+
+def compute_tree_signature(tree: List[Dict]) -> str:
+    """Fast deterministic SHA-256 signature of tree structure + file sizes/mtimes."""
+    flat: List[str] = []
+
+    def walk(nodes: List[Dict]):
+        for n in nodes:
+            flat.append(f"{n.get('type')}:{n.get('path')}:{n.get('size', 0)}:{int(n.get('mtime', 0) * 1000)}")
+            if n.get("children"):
+                walk(n["children"])
+
+    walk(tree or [])
+    return hashlib.sha256("|".join(flat).encode("utf-8")).hexdigest()[:16]
+
+
 def list_project_text_files(p_dir: Path) -> List[str]:
     """Returns project editable text files in POSIX relative form, main.tex & references.bib first."""
     if not p_dir or not p_dir.exists():

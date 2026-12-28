@@ -81,6 +81,9 @@ def render_studio_html(project_id: str = None, workspace_dir: Path = None, api_b
             pdf_base64 = ""
             pdf_hash = ""
 
+    project_tree = runtime_utils.list_project_tree(p_dir)
+    project_tree_hash = runtime_utils.compute_tree_signature(project_tree)
+
     # Read PDF.js static assets for 100% self-contained inlining
     static_dir = Path(__file__).resolve().parent / "static"
     pdf_js_content = ""
@@ -1731,30 +1734,34 @@ __PDF_JS_CORE__
       to { transform: rotate(360deg); }
     }
 
-    /* PDF.js Native TextLayer Styling for 100% Selectable Text */
+    /* PDF.js Native TextLayer Styling — Fixed Touchpad & Margin Jump Selection */
+    #pagesViewport,
+    .pdf-page-container,
+    .page-wrapper {
+      user-select: none;
+      -webkit-user-select: none;
+    }
     .textLayer {
       position: absolute;
       text-align: initial;
-      left: 0;
-      top: 0;
-      right: 0;
-      bottom: 0;
-      overflow: hidden;
+      inset: 0;
+      overflow: clip;
       opacity: 1;
       line-height: 1.0;
       text-size-adjust: none;
+      -webkit-text-size-adjust: none;
       forced-color-adjust: none;
       transform-origin: 0 0;
       z-index: 2;
-      user-select: text !important;
-      -webkit-user-select: text !important;
+      user-select: text;
+      -webkit-user-select: text;
     }
-    .textLayer span,
-    .textLayer br {
+    .textLayer > :is(span, br) {
       color: transparent !important;
       position: absolute;
       white-space: pre;
       cursor: text !important;
+      line-height: 1.0;
       transform-origin: 0% 0%;
     }
     .textLayer ::selection {
@@ -1764,6 +1771,293 @@ __PDF_JS_CORE__
     .textLayer ::-moz-selection {
       background: var(--pdf-selection) !important;
       color: transparent !important;
+    }
+    .textLayer br::selection,
+    .textLayer br::-moz-selection {
+      background: transparent !important;
+    }
+    .textLayer .endOfContent {
+      display: block;
+      position: absolute;
+      inset: 100% 0 0;
+      z-index: -1;
+      cursor: default;
+      user-select: none;
+      -webkit-user-select: none;
+      pointer-events: none;
+    }
+    .textLayer.selecting .endOfContent,
+    .textLayer .endOfContent.active {
+      top: 0;
+    }
+
+    /* =====================================================================
+       OVERLEAF-STYLE COLLAPSIBLE FILE TREE SIDEBAR & ASSET PREVIEW
+       ===================================================================== */
+    .ls-editor-body {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+      min-width: 0;
+      overflow: hidden;
+      position: relative;
+    }
+    .ls-editor-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+    .ls-tree-sidebar {
+      width: 210px;
+      flex: 0 0 210px;
+      display: flex;
+      flex-direction: column;
+      background-color: var(--bg-surface-alt);
+      border-right: 1px solid var(--border-subtle);
+      min-height: 0;
+      overflow: hidden;
+      position: relative;
+      transition: background-color 140ms ease, border-color 140ms ease;
+    }
+    .ls-tree-sidebar.is-drop-active {
+      background-color: var(--brand-soft);
+      box-shadow: inset 0 0 0 2px dashed var(--brand-solid);
+    }
+    .ls-tree-head {
+      height: 34px;
+      padding: 0 6px 0 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .ls-tree-label {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+    .ls-tree-tools {
+      display: inline-flex;
+      align-items: center;
+      gap: 1px;
+    }
+    .ls-tree-tool-btn {
+      width: 24px;
+      height: 24px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background-color 120ms ease, color 120ms ease;
+    }
+    .ls-tree-tool-btn:hover {
+      background-color: var(--bg-elevated-hover);
+      color: var(--brand-text);
+    }
+    .ls-tree-list {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 6px 4px 16px 4px;
+      min-height: 0;
+    }
+    .ls-tree-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      height: 27px;
+      padding-right: 4px;
+      border-radius: 6px;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      position: relative;
+      user-select: none;
+      transition: background-color 110ms ease, color 110ms ease;
+    }
+    .ls-tree-row:hover {
+      background-color: var(--bg-elevated);
+      color: var(--text-primary);
+    }
+    .ls-tree-row.is-active {
+      background-color: var(--brand-soft);
+      color: var(--brand-text);
+      font-weight: 600;
+    }
+    .ls-tree-row.is-selected-dir {
+      box-shadow: inset 2px 0 0 var(--brand-solid);
+    }
+    .ls-tree-row-name {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+    .ls-tree-row-actions {
+      display: none;
+      align-items: center;
+      gap: 1px;
+      flex-shrink: 0;
+    }
+    .ls-tree-row:hover .ls-tree-row-actions,
+    .ls-tree-row:focus-within .ls-tree-row-actions {
+      display: inline-flex;
+    }
+    .ls-tree-act-btn {
+      width: 20px;
+      height: 20px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+    }
+    .ls-tree-act-btn:hover {
+      background-color: var(--bg-elevated-hover);
+      color: var(--text-primary);
+    }
+    .ls-tree-act-btn.danger:hover {
+      background-color: var(--danger-soft);
+      color: var(--danger-text);
+    }
+    .ls-tree-chevron {
+      width: 14px;
+      height: 14px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+      flex-shrink: 0;
+      transition: transform 130ms ease;
+    }
+    .ls-tree-chevron.is-open { transform: rotate(90deg); }
+    .ls-tree-empty-hint {
+      padding: 6px 8px 6px 26px;
+      font-size: 11px;
+      color: var(--text-muted);
+      font-style: italic;
+    }
+    .ls-tree-foot {
+      padding: 6px 8px;
+      border-top: 1px solid var(--border-subtle);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      text-align: center;
+      flex-shrink: 0;
+    }
+    .ls-tree-toggle-btn {
+      width: 26px;
+      height: 26px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+    .ls-tree-toggle-btn:hover {
+      background-color: var(--bg-elevated);
+      color: var(--text-primary);
+    }
+    .ls-tree-toggle-btn.is-open {
+      background-color: var(--brand-soft);
+      border-color: var(--brand-border);
+      color: var(--brand-text);
+    }
+
+    /* In-Pane Image / Figure Asset Preview */
+    .ls-asset-preview {
+      position: absolute;
+      inset: 0;
+      z-index: 10;
+      background-color: var(--bg-surface);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .ls-asset-bar {
+      padding: 8px 12px;
+      background-color: var(--bg-surface-alt);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .ls-asset-meta {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .ls-asset-path {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ls-asset-info {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+    .ls-asset-stage {
+      flex: 1;
+      overflow: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background-color: var(--bg-pdf-canvas);
+      background-image: radial-gradient(var(--bg-pdf-dot) 1px, transparent 1px);
+      background-size: 16px 16px;
+    }
+    .ls-asset-stage img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      border-radius: 6px;
+      box-shadow: var(--shadow-md);
+      background-color: #ffffff;
+    }
+    @media (max-width: 780px) {
+      .ls-tree-sidebar {
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        z-index: 30;
+        box-shadow: var(--shadow-lg);
+      }
     }
 
     /* =====================================================================
@@ -2168,10 +2462,13 @@ __PDF_JS_CORE__
       <!-- Split Studio Layout -->
       <div id="studioSplit" class="ls-split">
 
-        <!-- Left Pane: LaTeX Code Editor (Resizable) -->
+        <!-- Left Pane: Overleaf-Style File Tree + LaTeX Code Editor (Resizable) -->
         <section class="ls-editor-pane" aria-label="LaTeX Source Editor">
           <!-- Dynamic Multi-File Tab Bar -->
           <div class="ls-subbar">
+            <button id="toggleFileTreeBtn" onclick="toggleFileTree()" class="ls-tree-toggle-btn" title="Toggle project file explorer" aria-label="Toggle project file explorer" aria-expanded="false" aria-controls="fileTreeSidebar">
+              <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+            </button>
             <div id="editorTabsContainer" role="tablist" aria-label="Project files" class="ls-tabs-scroll no-scrollbar"></div>
             <div class="ls-engine-chip hide-md" title="Tectonic XeTeX compiler">
               <span class="ls-dot ls-dot-success" aria-hidden="true"></span>
@@ -2179,44 +2476,87 @@ __PDF_JS_CORE__
             </div>
           </div>
 
-          <!-- External Disk Change / Conflict Banner -->
-          <div id="conflictBanner" role="alert" class="ls-banner-warn hidden">
-            <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
-              <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="color:var(--warning-text); flex-shrink:0;" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
-              <span id="conflictBannerText" style="line-height:1.35;">This file changed externally on disk. Auto-save is paused to protect your edits.</span>
-            </div>
-            <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
-              <button onclick="resolveConflictReload()" class="ls-btn ls-btn-primary ls-btn-sm">Load Disk Version</button>
-              <button onclick="resolveConflictOverwrite()" class="ls-btn ls-btn-sm" style="background-color:var(--warning-solid); color:#fff;">Overwrite Disk</button>
-              <button onclick="dismissConflictBanner()" class="ls-btn ls-btn-icon-sm" aria-label="Dismiss conflict banner" title="Dismiss">&times;</button>
-            </div>
-          </div>
-
-          <!-- Code Textarea, Highlight Backdrop & Line Numbers -->
-          <div class="ls-editor-wrap">
-            <div id="lineNumbers" class="editor-metrics" aria-hidden="true">1</div>
-            <div class="ls-code-stage">
-              <div id="editorHighlightLayer" aria-hidden="true">
-                <div id="editorHighlightInner">
-                  <div id="editorHighlightBand" class="hidden hl-band"></div>
-                  <pre id="editorHighlightText" class="editor-metrics"></pre>
+          <div class="ls-editor-body">
+            <!-- Collapsible Overleaf-Style Project File Explorer -->
+            <aside id="fileTreeSidebar" class="ls-tree-sidebar hidden" aria-label="Project files and folders">
+              <div class="ls-tree-head">
+                <span class="ls-tree-label">Files</span>
+                <div class="ls-tree-tools">
+                  <button onclick="openCreateFileModal()" class="ls-tree-tool-btn" title="New file (.tex / .bib)" aria-label="New file">
+                    <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path stroke-linecap="round" stroke-linejoin="round" d="M14 2v6h6M12 18v-6m-3 3h6"/></svg>
+                  </button>
+                  <button onclick="openCreateFolderModal()" class="ls-tree-tool-btn" title="New folder (e.g. figures, sections)" aria-label="New folder">
+                    <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/><path stroke-linecap="round" stroke-linejoin="round" d="M12 11v6m-3-3h6"/></svg>
+                  </button>
+                  <button onclick="triggerAssetUpload()" class="ls-tree-tool-btn" title="Upload images / figures or .tex files" aria-label="Upload files or figures">
+                    <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0-12L8 8m4-4l4 4"/></svg>
+                  </button>
+                  <button onclick="refreshProjectTree()" class="ls-tree-tool-btn" title="Refresh file tree" aria-label="Refresh file tree">
+                    <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                  </button>
                 </div>
               </div>
-              <label for="latexCode" class="sr-only">LaTeX source code editor</label>
-              <textarea id="latexCode" spellcheck="false" onscroll="syncScroll()" class="editor-metrics"></textarea>
-            </div>
-          </div>
+              <input type="file" id="assetUploadInput" multiple accept=".png,.jpg,.jpeg,.gif,.webp,.svg,.pdf,.eps,.bmp,.tif,.tiff,.tex,.bib,.sty,.cls,.txt" class="hidden" onchange="handleAssetUploadInput(this.files)" />
+              <div id="fileTreeList" role="tree" aria-label="Project structure" class="ls-tree-list"></div>
+              <div class="ls-tree-foot">Drop images here &rarr; <code style="font-family:var(--font-mono); color:var(--brand-text);">figures/</code></div>
+            </aside>
 
-          <!-- Collapsible In-App LaTeX Error Drawer -->
-          <div id="errorDrawer" role="alert" class="ls-drawer-err hidden">
-            <div class="ls-drawer-err-head">
-              <span style="display:inline-flex; align-items:center; gap:6px;">
-                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                <span>LaTeX Notice</span>
-              </span>
-              <button onclick="dismissErrorDrawer()" class="ls-btn ls-btn-icon-sm" style="color:var(--text-secondary); font-size:16px;" aria-label="Close error drawer" title="Close">&times;</button>
+            <div class="ls-editor-main">
+              <!-- External Disk Change / Conflict Banner -->
+              <div id="conflictBanner" role="alert" class="ls-banner-warn hidden">
+                <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
+                  <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="color:var(--warning-text); flex-shrink:0;" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
+                  <span id="conflictBannerText" style="line-height:1.35;">This file changed externally on disk. Auto-save is paused to protect your edits.</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                  <button onclick="resolveConflictReload()" class="ls-btn ls-btn-primary ls-btn-sm">Load Disk Version</button>
+                  <button onclick="resolveConflictOverwrite()" class="ls-btn ls-btn-sm" style="background-color:var(--warning-solid); color:#fff;">Overwrite Disk</button>
+                  <button onclick="dismissConflictBanner()" class="ls-btn ls-btn-icon-sm" aria-label="Dismiss conflict banner" title="Dismiss">&times;</button>
+                </div>
+              </div>
+
+              <!-- Code Textarea, Highlight Backdrop & Line Numbers -->
+              <div class="ls-editor-wrap">
+                <div id="lineNumbers" class="editor-metrics" aria-hidden="true">1</div>
+                <div class="ls-code-stage">
+                  <div id="editorHighlightLayer" aria-hidden="true">
+                    <div id="editorHighlightInner">
+                      <div id="editorHighlightBand" class="hidden hl-band"></div>
+                      <pre id="editorHighlightText" class="editor-metrics"></pre>
+                    </div>
+                  </div>
+                  <label for="latexCode" class="sr-only">LaTeX source code editor</label>
+                  <textarea id="latexCode" spellcheck="false" onscroll="syncScroll()" class="editor-metrics"></textarea>
+                </div>
+
+                <!-- In-Pane Image / Asset Preview Overlay -->
+                <div id="assetPreviewPanel" class="ls-asset-preview hidden" aria-label="Figure preview">
+                  <div class="ls-asset-bar">
+                    <div class="ls-asset-meta">
+                      <span id="assetPreviewPath" class="ls-asset-path">figures/image.png</span>
+                      <span id="assetPreviewInfo" class="ls-asset-info">Loading...</span>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                      <button onclick="copyIncludeGraphics()" class="ls-btn ls-btn-soft-brand ls-btn-sm" title="Copy LaTeX \\includegraphics snippet">Copy \\includegraphics</button>
+                      <button onclick="closeAssetPreview()" class="ls-btn ls-btn-ghost ls-btn-sm">Code</button>
+                    </div>
+                  </div>
+                  <div id="assetPreviewStage" class="ls-asset-stage"></div>
+                </div>
+              </div>
+
+              <!-- Collapsible In-App LaTeX Error Drawer -->
+              <div id="errorDrawer" role="alert" class="ls-drawer-err hidden">
+                <div class="ls-drawer-err-head">
+                  <span style="display:inline-flex; align-items:center; gap:6px;">
+                    <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                    <span>LaTeX Notice</span>
+                  </span>
+                  <button onclick="dismissErrorDrawer()" class="ls-btn ls-btn-icon-sm" style="color:var(--text-secondary); font-size:16px;" aria-label="Close error drawer" title="Close">&times;</button>
+                </div>
+                <pre id="errorDrawerText"></pre>
+              </div>
             </div>
-            <pre id="errorDrawerText"></pre>
           </div>
 
           <!-- Editor Footer -->
@@ -2276,7 +2616,7 @@ __PDF_JS_CORE__
             <div id="compileProgressLine" class="hidden"></div>
           </div>
 
-          <div id="pagesViewport" class="select-text"></div>
+          <div id="pagesViewport"></div>
 
           <div id="liveCompilingPill" class="hidden" role="status" aria-live="polite">
             <svg class="ls-spinner" fill="none" viewBox="0 0 24 24" aria-hidden="true">
@@ -2286,6 +2626,53 @@ __PDF_JS_CORE__
             <span id="liveCompilingMsg">Rendering live preview...</span>
           </div>
         </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 4: Create File / Create Folder / Rename Entry Modal -->
+  <div id="entryModal" class="ls-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="entryModalTitle" onclick="if(event.target===this) closeEntryModal()">
+    <div class="ls-modal-card">
+      <div class="ls-modal-head">
+        <h3 id="entryModalTitle" class="ls-modal-title">
+          <span class="ls-modal-badge" aria-hidden="true">
+            <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path stroke-linecap="round" stroke-linejoin="round" d="M14 2v6h6"/></svg>
+          </span>
+          <span id="entryModalTitleText">New File</span>
+        </h3>
+        <button onclick="closeEntryModal()" class="ls-btn ls-btn-icon-sm" style="font-size:18px; color:var(--text-muted);" aria-label="Close modal">&times;</button>
+      </div>
+      <div>
+        <label id="entryModalLabel" for="entryModalInput" class="ls-label">Path</label>
+        <input type="text" id="entryModalInput" class="ls-input" placeholder="e.g. sections/intro.tex" onkeydown="if(event.key==='Enter') submitEntryModal()" />
+        <p id="entryModalHelp" class="ls-help">Creates parent folders automatically if needed.</p>
+      </div>
+      <div class="ls-modal-foot">
+        <button onclick="closeEntryModal()" class="ls-btn ls-btn-ghost ls-btn-lg">Cancel</button>
+        <button onclick="submitEntryModal()" id="submitEntryModalBtn" class="ls-btn ls-btn-primary ls-btn-lg">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 5: Delete File / Folder Modal -->
+  <div id="entryDeleteModal" class="ls-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="entryDeleteModalTitle" onclick="if(event.target===this) closeEntryDeleteModal()">
+    <div class="ls-modal-card is-danger">
+      <div class="ls-modal-head">
+        <h3 id="entryDeleteModalTitle" class="ls-modal-title danger">
+          <span class="ls-modal-badge danger" aria-hidden="true">
+            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+          </span>
+          <span>Delete Item</span>
+        </h3>
+        <button onclick="closeEntryDeleteModal()" class="ls-btn ls-btn-icon-sm" style="font-size:18px; color:var(--text-muted);" aria-label="Close delete modal">&times;</button>
+      </div>
+      <div>
+        <p style="margin:0; font-size:13px; color:var(--text-secondary);">Permanently delete <strong id="entryDeleteNameDisplay" style="color:var(--text-primary); font-family:var(--font-mono);"></strong>?</p>
+        <p class="ls-danger-note">This removes the item directly from your project folder on disk.</p>
+      </div>
+      <div class="ls-modal-foot">
+        <button onclick="closeEntryDeleteModal()" class="ls-btn ls-btn-ghost ls-btn-lg">Cancel</button>
+        <button onclick="submitEntryDelete()" id="submitEntryDeleteBtn" class="ls-btn ls-btn-danger ls-btn-lg">Delete</button>
       </div>
     </div>
   </div>
@@ -2396,6 +2783,14 @@ __PDF_JS_CORE__
     let projectFiles = __PROJECT_FILES__;
     let fileContents = __FILE_CONTENTS__;
     let diskHashes = __FILE_HASHES__;
+    let projectTree = __PROJECT_TREE__;
+    let currentTreeHash = __TREE_HASH__;
+    let expandedFolders = new Set(['figures', 'sections', 'tables']);
+    let selectedFolder = '';
+    let activeAssetPath = null;
+    let entryModalState = { mode: 'file', path: '' };
+    let entryDeleteTarget = '';
+    let fileTreeOpen = false;
     let dirtyFiles = {};
     let conflictPaused = false;
     let conflictFilename = null;
@@ -2678,9 +3073,10 @@ __PDF_JS_CORE__
         }
         const remoteFiles = st.files || [];
         const fileListChanged = JSON.stringify(remoteFiles) !== JSON.stringify(projectFiles || []);
+        const treeChanged = !!(st.tree_hash && st.tree_hash !== currentTreeHash);
         const pdfChanged = !!remotePdfHash && remotePdfHash !== currentPdfHash;
 
-        if (filesChanged.length === 0 && !pdfChanged && !fileListChanged) return;
+        if (filesChanged.length === 0 && !pdfChanged && !fileListChanged && !treeChanged) return;
 
         // Check whether any externally modified file has unsaved local edits
         const activeConflict = filesChanged.find((f) => !!dirtyFiles[f]);
@@ -2718,6 +3114,11 @@ __PDF_JS_CORE__
           updateLineNumbers();
           syncScroll();
         }
+        if (data.tree) {
+          projectTree = data.tree;
+          currentTreeHash = data.tree_hash || currentTreeHash;
+          renderFileTree();
+        }
         renderEditorTabs();
 
         if (data.pdf_base64 && data.pdf_hash !== currentPdfHash) {
@@ -2740,6 +3141,7 @@ __PDF_JS_CORE__
     async function init() {
       // Sync theme button aria states with pre-paint theme attribute
       applyThemeUI(document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark');
+      initFileTree();
       initSplitResizer();
 
       // 1. Initialise editor, tabs & embedded PDF immediately
@@ -2823,6 +3225,8 @@ __PDF_JS_CORE__
           closeRenameModal();
           closeDeleteModal();
           closeNewProjectModal();
+          closeEntryModal();
+          closeEntryDeleteModal();
           dismissErrorDrawer();
           const menu = document.getElementById('projectSwitcherMenu');
           const btn = document.getElementById('projectSwitcherBtn');
@@ -3331,6 +3735,13 @@ __PDF_JS_CORE__
           viewport: textViewport
         }).promise;
 
+        // Official PDF.js endOfContent guard prevents dragging in whitespace/margins
+        // from jumping selection to the top or bottom of the entire page.
+        const endOfContent = document.createElement('div');
+        endOfContent.className = 'endOfContent';
+        textLayerDiv.appendChild(endOfContent);
+        attachTextLayerSelectionGuard(textLayerDiv);
+
         container.dataset.renderedZoom = String(currentZoom);
         container.dataset.renderedGen = String(gen);
       } catch (renderErr) {
@@ -3376,9 +3787,9 @@ __PDF_JS_CORE__
           pageDiv.id = `page-container-${i}`;
           pageDiv.dataset.pageNum = String(i);
           pageDiv.innerHTML = `
-            <div class="page-wrapper a4-sheet-shadow select-text" style="position:relative; background:#ffffff; overflow:hidden; width:${targetWidth}px; height:${estHeight}px;">
+            <div class="page-wrapper a4-sheet-shadow" style="position:relative; background:#ffffff; overflow:hidden; width:${targetWidth}px; height:${estHeight}px;">
               <canvas class="pdf-canvas" style="display:block; width:100%;"></canvas>
-              <div class="textLayer select-text"></div>
+              <div class="textLayer"></div>
             </div>
             <div class="ls-page-caption">Page ${i} of ${numPages}</div>
           `;
@@ -3421,6 +3832,567 @@ __PDF_JS_CORE__
         for (let p = eagerCount + 1; p <= numPages; p++) {
           await renderSinglePage(p, targetWidth, gen);
         }
+      }
+    }
+
+    /* =====================================================================
+       PDF TEXT SELECTION GUARD (Fixes Touchpad & Margin Snap-to-End/Top Bug)
+       ===================================================================== */
+    function findNearestTextPoint(textLayerDiv, clientX, clientY) {
+      const spans = textLayerDiv.querySelectorAll('span');
+      if (!spans.length) return null;
+      let bestSpan = null;
+      let bestScore = Infinity;
+      for (let i = 0; i < spans.length; i++) {
+        const sp = spans[i];
+        const txt = sp.firstChild;
+        if (!txt || txt.nodeType !== 3 || !txt.nodeValue) continue;
+        const r = sp.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) continue;
+        const dy = clientY < r.top ? (r.top - clientY) : (clientY > r.bottom ? (clientY - r.bottom) : 0);
+        const dx = clientX < r.left ? (r.left - clientX) : (clientX > r.right ? (clientX - r.right) : 0);
+        // Strongly prioritize matching the exact vertical line under the cursor
+        const score = dy * 10 + dx;
+        if (score < bestScore) {
+          bestScore = score;
+          bestSpan = { sp, txt, r };
+        }
+      }
+      if (!bestSpan) return null;
+      const len = bestSpan.txt.nodeValue.length;
+      const { r } = bestSpan;
+      let offset = 0;
+      if (clientX >= r.right) {
+        offset = len;
+      } else if (clientX > r.left && r.width > 0 && len > 0) {
+        offset = Math.max(0, Math.min(len, Math.round(((clientX - r.left) / r.width) * len)));
+      }
+      return { node: bestSpan.txt, offset };
+    }
+
+    function attachTextLayerSelectionGuard(textLayerDiv) {
+      if (textLayerDiv._guardBound) return;
+      textLayerDiv._guardBound = true;
+      let isDraggingHere = false;
+
+      const getEndDiv = () => textLayerDiv.querySelector('.endOfContent');
+      const stopSelecting = () => {
+        if (!isDraggingHere) return;
+        isDraggingHere = false;
+        textLayerDiv.classList.remove('selecting');
+        const endDiv = getEndDiv();
+        if (endDiv) endDiv.classList.remove('active');
+      };
+
+      textLayerDiv.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        isDraggingHere = true;
+        textLayerDiv.classList.add('selecting');
+        const endDiv = getEndDiv();
+        if (endDiv) {
+          // If drag begins directly on whitespace rather than a glyph span,
+          // keep endOfContent inactive so we clamp cleanly to the nearest line.
+          if (e.target === textLayerDiv) {
+            const sel = window.getSelection();
+            const pt = findNearestTextPoint(textLayerDiv, e.clientX, e.clientY);
+            if (sel && pt) {
+              try {
+                const range = document.createRange();
+                range.setStart(pt.node, pt.offset);
+                range.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(range);
+              } catch (err) {}
+            }
+            endDiv.classList.remove('active');
+          } else {
+            endDiv.classList.add('active');
+          }
+        }
+      });
+
+      textLayerDiv.addEventListener('pointermove', (e) => {
+        if (!isDraggingHere || e.buttons !== 1) return;
+        const sel = window.getSelection();
+        if (!sel || sel.rangeCount === 0) return;
+        const endDiv = getEndDiv();
+        // Clamp only when browser snaps focusNode to the container (jumping to top/bottom of page)
+        if (sel.focusNode === textLayerDiv || sel.focusNode === endDiv) {
+          const pt = findNearestTextPoint(textLayerDiv, e.clientX, e.clientY);
+          if (pt) {
+            try { sel.extend(pt.node, pt.offset); } catch (err) {}
+          }
+        }
+      });
+
+      document.addEventListener('pointerup', stopSelecting);
+      window.addEventListener('blur', stopSelecting);
+    }
+
+    /* =====================================================================
+       OVERLEAF-STYLE COLLAPSIBLE FILE TREE & ASSET MANAGER
+       ===================================================================== */
+    function initFileTree() {
+      try {
+        const saved = window.localStorage.getItem('latexStudioTreeOpen');
+        if (saved === '1') fileTreeOpen = true;
+        else if (saved === '0') fileTreeOpen = false;
+        else fileTreeOpen = window.innerWidth >= 1024;
+      } catch (e) {
+        fileTreeOpen = window.innerWidth >= 1024;
+      }
+      applyFileTreeVisibility();
+      renderFileTree();
+
+      const sidebar = document.getElementById('fileTreeSidebar');
+      if (sidebar) {
+        ['dragenter', 'dragover'].forEach((evt) => {
+          sidebar.addEventListener(evt, (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            sidebar.classList.add('is-drop-active');
+          });
+        });
+        ['dragleave', 'drop'].forEach((evt) => {
+          sidebar.addEventListener(evt, (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (evt === 'drop' || !sidebar.contains(e.relatedTarget)) {
+              sidebar.classList.remove('is-drop-active');
+            }
+          });
+        });
+        sidebar.addEventListener('drop', (e) => {
+          const files = e.dataTransfer && e.dataTransfer.files;
+          if (files && files.length > 0) {
+            uploadFilesToProject(files, selectedFolder || 'figures');
+          }
+        });
+      }
+    }
+
+    function applyFileTreeVisibility() {
+      const sidebar = document.getElementById('fileTreeSidebar');
+      const btn = document.getElementById('toggleFileTreeBtn');
+      if (sidebar) {
+        if (fileTreeOpen) sidebar.classList.remove('hidden');
+        else sidebar.classList.add('hidden');
+      }
+      if (btn) {
+        btn.setAttribute('aria-expanded', String(fileTreeOpen));
+        btn.classList.toggle('is-open', fileTreeOpen);
+      }
+    }
+
+    function toggleFileTree() {
+      fileTreeOpen = !fileTreeOpen;
+      applyFileTreeVisibility();
+      try { window.localStorage.setItem('latexStudioTreeOpen', fileTreeOpen ? '1' : '0'); } catch (e) {}
+      requestAnimationFrame(() => {
+        syncScroll();
+        if (pdfAutoFit && currentPdfDoc) fitWidth(true);
+      });
+    }
+
+    function formatFileSize(bytes) {
+      if (!bytes || bytes <= 0) return '0 B';
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+    }
+
+    function getTreeIcon(kind, isOpen) {
+      if (kind === 'folder') {
+        return `<svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="color:var(--warning-text); flex-shrink:0;" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="${isOpen ? 'M5 19a2 2 0 01-2-2V7a2 2 0 012-2h4l2 2h4a2 2 0 012 2v1M5 19h14a2 2 0 002-2v-5a2 2 0 00-2-2H9a2 2 0 00-2 2v5a2 2 0 01-2 2z' : 'M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z'}"/></svg>`;
+      }
+      if (kind === 'tex') {
+        return '<svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="color:var(--brand-text); flex-shrink:0;" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>';
+      }
+      if (kind === 'bib') {
+        return '<svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="color:var(--info-text); flex-shrink:0;" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 19.5A2.5 2.5 0 016.5 17H20M4 4.5A2.5 2.5 0 016.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15z"/></svg>';
+      }
+      if (kind === 'image') {
+        return '<svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="color:#a78bfa; flex-shrink:0;" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path stroke-linecap="round" stroke-linejoin="round" d="M21 15l-5-5L5 21"/></svg>';
+      }
+      if (kind === 'pdf') {
+        return '<svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="color:var(--danger-text); flex-shrink:0;" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7 21h10a2 2 0 002-2V9l-5-5H7a2 2 0 00-2 2v13a2 2 0 002 2z"/></svg>';
+      }
+      return '<svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="color:var(--text-muted); flex-shrink:0;" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/></svg>';
+    }
+
+    function renderTreeNodes(nodes, depth) {
+      if (!nodes || !nodes.length) return '';
+      return nodes.map((node) => {
+        const padLeft = 6 + depth * 13;
+        if (node.type === 'dir') {
+          const isOpen = expandedFolders.has(node.path);
+          const isSel = selectedFolder === node.path;
+          const childrenHtml = isOpen
+            ? (node.children && node.children.length
+                ? renderTreeNodes(node.children, depth + 1)
+                : `<div class="ls-tree-empty-hint">Empty folder</div>`)
+            : '';
+          return `
+            <div role="treeitem" aria-expanded="${isOpen}" class="ls-tree-row${isSel ? ' is-selected-dir' : ''}" style="padding-left:${padLeft}px;" data-path="${escapeHtml(node.path)}" onclick="onTreeFolderClick(this.dataset.path)">
+              <span class="ls-tree-chevron${isOpen ? ' is-open' : ''}" aria-hidden="true">
+                <svg width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
+              </span>
+              ${getTreeIcon('folder', isOpen)}
+              <span class="ls-tree-row-name" title="${escapeHtml(node.path)}">${escapeHtml(node.name)}</span>
+              <span class="ls-tree-row-actions">
+                <button class="ls-tree-act-btn" title="Rename folder" aria-label="Rename ${escapeHtml(node.name)}" data-path="${escapeHtml(node.path)}" onclick="event.stopPropagation(); openRenameEntryModal(this.dataset.path)">
+                  <svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
+                </button>
+                <button class="ls-tree-act-btn danger" title="Delete folder" aria-label="Delete ${escapeHtml(node.name)}" data-path="${escapeHtml(node.path)}" onclick="event.stopPropagation(); openDeleteEntryModal(this.dataset.path)">
+                  <svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                </button>
+              </span>
+            </div>
+            ${childrenHtml}
+          `;
+        } else {
+          const isActive = activeAssetPath ? (activeAssetPath === node.path) : (activeFile === node.path);
+          const isDirty = !!dirtyFiles[node.path];
+          const dirtyDot = isDirty ? '<span class="ls-dot ls-dot-warning" style="width:5px; height:5px;" aria-label="unsaved"></span>' : '';
+          const isProtected = (depth === 0 && node.name === 'main.tex');
+          const delBtn = isProtected ? '' : `
+            <button class="ls-tree-act-btn danger" title="Delete file" aria-label="Delete ${escapeHtml(node.name)}" data-path="${escapeHtml(node.path)}" onclick="event.stopPropagation(); openDeleteEntryModal(this.dataset.path)">
+              <svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+            </button>`;
+          return `
+            <div role="treeitem" aria-selected="${isActive}" class="ls-tree-row${isActive ? ' is-active' : ''}" style="padding-left:${padLeft + 14}px;" data-path="${escapeHtml(node.path)}" data-kind="${escapeHtml(node.kind || 'file')}" data-size="${node.size || 0}" data-editable="${node.editable ? '1' : '0'}" onclick="onTreeFileClick(this.dataset.path, this.dataset.kind, Number(this.dataset.size||0), this.dataset.editable==='1')">
+              ${getTreeIcon(node.kind || 'file', false)}
+              <span class="ls-tree-row-name" title="${escapeHtml(node.path)} (${formatFileSize(node.size || 0)})">${escapeHtml(node.name)}</span>
+              ${dirtyDot}
+              <span class="ls-tree-row-actions">
+                <button class="ls-tree-act-btn" title="Rename" aria-label="Rename ${escapeHtml(node.name)}" data-path="${escapeHtml(node.path)}" onclick="event.stopPropagation(); openRenameEntryModal(this.dataset.path)">
+                  <svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
+                </button>
+                ${delBtn}
+              </span>
+            </div>
+          `;
+        }
+      }).join('');
+    }
+
+    function renderFileTree() {
+      const list = document.getElementById('fileTreeList');
+      if (!list) return;
+      if (!projectTree || !projectTree.length) {
+        list.innerHTML = '<div class="ls-tree-empty-hint" style="padding-left:10px;">No files found.</div>';
+        return;
+      }
+      list.innerHTML = renderTreeNodes(projectTree, 0);
+    }
+
+    function onTreeFolderClick(folderPath) {
+      selectedFolder = folderPath;
+      if (expandedFolders.has(folderPath)) expandedFolders.delete(folderPath);
+      else expandedFolders.add(folderPath);
+      renderFileTree();
+    }
+
+    async function onTreeFileClick(filePath, kind, size, editable) {
+      const parts = filePath.split('/');
+      selectedFolder = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
+      if (editable) {
+        closeAssetPreview();
+        if (fileContents[filePath] === undefined && backendOnline) {
+          await switchProject(currentProjectId, { forceReload: true });
+        }
+        switchTab(filePath);
+        renderFileTree();
+        return;
+      }
+      if (kind === 'image' || kind === 'pdf') {
+        openAssetPreview(filePath, kind, size);
+        renderFileTree();
+        return;
+      }
+      showToast("Binary / Non-Editable File", filePath, false);
+    }
+
+    function openAssetPreview(relPath, kind, size) {
+      activeAssetPath = relPath;
+      const panel = document.getElementById('assetPreviewPanel');
+      const pathEl = document.getElementById('assetPreviewPath');
+      const infoEl = document.getElementById('assetPreviewInfo');
+      const stage = document.getElementById('assetPreviewStage');
+      if (!panel || !stage) return;
+
+      pathEl.textContent = relPath;
+      infoEl.textContent = `${kind.toUpperCase()} • ${formatFileSize(size)}`;
+      panel.classList.remove('hidden');
+
+      if (!backendOnline) {
+        stage.innerHTML = '<div style="font-size:12px; color:var(--text-muted);">Start backend server to preview local figure files.</div>';
+        return;
+      }
+      const url = `${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/assets?path=${encodeURIComponent(relPath)}&t=${Date.now()}`;
+      if (kind === 'image') {
+        stage.innerHTML = '';
+        const img = document.createElement('img');
+        img.alt = relPath;
+        img.onload = () => {
+          infoEl.textContent = `${img.naturalWidth} × ${img.naturalHeight} px • ${formatFileSize(size)}`;
+        };
+        img.onerror = () => {
+          stage.innerHTML = '<div style="font-size:12px; color:var(--danger-text);">Could not load image preview.</div>';
+        };
+        img.src = url;
+        stage.appendChild(img);
+      } else {
+        stage.innerHTML = `<iframe src="${url}" title="${escapeHtml(relPath)}" style="width:100%; height:100%; border:none; border-radius:6px; background:#fff;"></iframe>`;
+      }
+    }
+
+    function closeAssetPreview() {
+      activeAssetPath = null;
+      const panel = document.getElementById('assetPreviewPanel');
+      if (panel) panel.classList.add('hidden');
+      renderFileTree();
+    }
+
+    function copyIncludeGraphics() {
+      if (!activeAssetPath) return;
+      const snippet = `\\includegraphics[width=\\linewidth]{${activeAssetPath}}`;
+      const done = () => showToast("Copied LaTeX Snippet!", snippet, false);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(snippet).then(done).catch(() => {});
+      } else {
+        done();
+      }
+    }
+
+    async function refreshProjectTree() {
+      if (!backendOnline || !currentProjectId) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/tree`, { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          projectTree = data.tree || [];
+          currentTreeHash = data.tree_hash || currentTreeHash;
+          renderFileTree();
+        }
+      } catch (err) {}
+    }
+
+    function openCreateFileModal() {
+      entryModalState = { mode: 'file', path: '' };
+      document.getElementById('entryModalTitleText').innerText = 'New File';
+      document.getElementById('entryModalLabel').innerText = 'File Path (e.g. sections/intro.tex)';
+      document.getElementById('entryModalHelp').innerText = 'Defaults to .tex if no extension is provided. Parent folders are created automatically.';
+      document.getElementById('submitEntryModalBtn').innerText = 'Create File';
+      document.getElementById('entryModalInput').value = selectedFolder ? `${selectedFolder}/` : '';
+      openModalEl('entryModal', 'entryModalInput');
+    }
+
+    function openCreateFolderModal() {
+      entryModalState = { mode: 'folder', path: '' };
+      document.getElementById('entryModalTitleText').innerText = 'New Folder';
+      document.getElementById('entryModalLabel').innerText = 'Folder Name or Path';
+      document.getElementById('entryModalHelp').innerText = 'Example: figures, sections, or sections/appendix.';
+      document.getElementById('submitEntryModalBtn').innerText = 'Create Folder';
+      document.getElementById('entryModalInput').value = selectedFolder ? `${selectedFolder}/` : '';
+      openModalEl('entryModal', 'entryModalInput');
+    }
+
+    function openRenameEntryModal(relPath) {
+      const baseName = relPath.split('/').pop();
+      entryModalState = { mode: 'rename', path: relPath };
+      document.getElementById('entryModalTitleText').innerText = 'Rename';
+      document.getElementById('entryModalLabel').innerText = `New name for "${baseName}"`;
+      document.getElementById('entryModalHelp').innerText = 'Renaming updates the file or folder directly inside your project directory.';
+      document.getElementById('submitEntryModalBtn').innerText = 'Rename';
+      document.getElementById('entryModalInput').value = baseName;
+      openModalEl('entryModal', 'entryModalInput');
+    }
+
+    function closeEntryModal() {
+      closeModalEl('entryModal');
+    }
+
+    async function submitEntryModal() {
+      const val = document.getElementById('entryModalInput').value.trim();
+      if (!val) return showErrorDrawer("Please enter a valid name or path.");
+      const btn = document.getElementById('submitEntryModalBtn');
+      btn.disabled = true;
+      try {
+        if (entryModalState.mode === 'file') {
+          const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/files/create`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: val, content: '' })
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || 'Could not create file');
+          projectTree = data.tree || projectTree;
+          currentTreeHash = data.tree_hash || currentTreeHash;
+          projectFiles = data.files || projectFiles;
+          fileContents[data.path] = data.content || '';
+          diskHashes[data.path] = data.file_hash || '';
+          const parts = data.path.split('/');
+          if (parts.length > 1) expandedFolders.add(parts.slice(0, -1).join('/'));
+          closeEntryModal();
+          closeAssetPreview();
+          switchTab(data.path);
+          renderFileTree();
+          showToast("File Created!", data.path, false);
+        } else if (entryModalState.mode === 'folder') {
+          const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/folders/create`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: val })
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || 'Could not create folder');
+          projectTree = data.tree || projectTree;
+          currentTreeHash = data.tree_hash || currentTreeHash;
+          expandedFolders.add(data.path);
+          selectedFolder = data.path;
+          closeEntryModal();
+          renderFileTree();
+          showToast("Folder Created!", data.path, false);
+        } else if (entryModalState.mode === 'rename') {
+          const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/entries/rename`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: entryModalState.path, new_name: val })
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || 'Could not rename entry');
+          projectTree = data.tree || projectTree;
+          currentTreeHash = data.tree_hash || currentTreeHash;
+          projectFiles = data.files || projectFiles;
+          if (fileContents[data.old_path] !== undefined) {
+            fileContents[data.new_path] = fileContents[data.old_path];
+            delete fileContents[data.old_path];
+            diskHashes[data.new_path] = diskHashes[data.old_path] || '';
+            delete diskHashes[data.old_path];
+          }
+          if (activeFile === data.old_path) {
+            activeFile = data.new_path;
+            document.getElementById('currentFileNameBadge').innerText = activeFile;
+          }
+          if (activeAssetPath === data.old_path) {
+            activeAssetPath = data.new_path;
+            document.getElementById('assetPreviewPath').textContent = data.new_path;
+          }
+          closeEntryModal();
+          renderEditorTabs();
+          renderFileTree();
+          showToast("Renamed!", `${data.old_path} → ${data.new_path}`, false);
+        }
+      } catch (err) {
+        showErrorDrawer(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function openDeleteEntryModal(relPath) {
+      entryDeleteTarget = relPath;
+      document.getElementById('entryDeleteNameDisplay').innerText = relPath;
+      openModalEl('entryDeleteModal', 'submitEntryDeleteBtn');
+    }
+
+    function closeEntryDeleteModal() {
+      closeModalEl('entryDeleteModal');
+    }
+
+    async function submitEntryDelete() {
+      if (!entryDeleteTarget) return;
+      const btn = document.getElementById('submitEntryDeleteBtn');
+      btn.disabled = true;
+      try {
+        const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/entries/delete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: entryDeleteTarget })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Delete failed');
+        projectTree = data.tree || projectTree;
+        currentTreeHash = data.tree_hash || currentTreeHash;
+        projectFiles = data.files || projectFiles;
+        if (activeAssetPath === entryDeleteTarget) closeAssetPreview();
+        if (activeFile === entryDeleteTarget) {
+          switchTab(projectFiles.includes('main.tex') ? 'main.tex' : (projectFiles[0] || 'main.tex'));
+        }
+        delete fileContents[entryDeleteTarget];
+        delete dirtyFiles[entryDeleteTarget];
+        delete diskHashes[entryDeleteTarget];
+        closeEntryDeleteModal();
+        renderEditorTabs();
+        renderFileTree();
+        showToast("Deleted", entryDeleteTarget, false);
+      } catch (err) {
+        showErrorDrawer(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function triggerAssetUpload() {
+      const inp = document.getElementById('assetUploadInput');
+      if (inp) {
+        inp.value = '';
+        inp.click();
+      }
+    }
+
+    function handleAssetUploadInput(fileList) {
+      if (!fileList || !fileList.length) return;
+      uploadFilesToProject(fileList, selectedFolder || 'figures');
+    }
+
+    function readFileAsBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read ' + file.name));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function uploadFilesToProject(fileList, targetFolder) {
+      if (!backendOnline) {
+        showErrorDrawer("Backend server offline. Start LaTeX Studio server to upload figures or files.");
+        return;
+      }
+      const arr = Array.from(fileList);
+      try {
+        const payloadFiles = [];
+        for (const f of arr) {
+          const b64 = await readFileAsBase64(f);
+          payloadFiles.push({ name: f.name, data_base64: b64 });
+        }
+        const folder = targetFolder || 'figures';
+        const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/files/upload`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ folder, files: payloadFiles })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Upload failed');
+        projectTree = data.tree || projectTree;
+        currentTreeHash = data.tree_hash || currentTreeHash;
+        projectFiles = data.files || projectFiles;
+        expandedFolders.add(folder);
+        selectedFolder = folder;
+        renderEditorTabs();
+        renderFileTree();
+        if (data.saved && data.saved.length) {
+          showToast(`Uploaded ${data.saved.length} file${data.saved.length > 1 ? 's' : ''}!`, data.saved.join(', '), false);
+        }
+        if (data.skipped && data.skipped.length) {
+          showErrorDrawer(`Skipped unsupported or oversized files: ${data.skipped.join(', ')}`);
+        }
+        // Pull newly uploaded text files into editor contents cleanly
+        await checkDiskSync();
+      } catch (err) {
+        showErrorDrawer("Upload failed: " + err.message);
       }
     }
 
@@ -3631,12 +4603,14 @@ __PDF_JS_CORE__
 
     function switchTab(fileName) {
       activeFile = fileName;
+      if (activeAssetPath) closeAssetPreview();
       document.getElementById('currentFileNameBadge').innerText = fileName;
       document.getElementById('latexCode').value = fileContents[fileName] || '';
       clearEditorHighlight();
       updateDirtyUI();
       updateLineNumbers();
       syncScroll();
+      renderFileTree();
     }
 
     function updateLineNumbers() {
@@ -4197,6 +5171,10 @@ __PDF_JS_CORE__
           "references.bib": data.bib_code || ''
         };
         diskHashes = data.file_hashes || {};
+        projectTree = data.tree || [];
+        currentTreeHash = data.tree_hash || '';
+        activeAssetPath = null;
+        closeAssetPreview();
         dirtyFiles = {};
         conflictPaused = false;
         conflictFilename = null;
@@ -4318,6 +5296,8 @@ __PDF_JS_CORE__
     rendered_html = rendered_html.replace("__PROJECT_FILES__", safe_js_json(file_names))
     rendered_html = rendered_html.replace("__FILE_CONTENTS__", safe_js_json(file_contents))
     rendered_html = rendered_html.replace("__FILE_HASHES__", safe_js_json(file_hashes))
+    rendered_html = rendered_html.replace("__PROJECT_TREE__", safe_js_json(project_tree))
+    rendered_html = rendered_html.replace("__TREE_HASH__", safe_js_json(project_tree_hash))
     rendered_html = rendered_html.replace("__PDF_VIEWER_CSS__", pdf_css_content)
     rendered_html = rendered_html.replace("__PDF_JS_WORKER__", pdf_worker_content)
     rendered_html = rendered_html.replace("__PDF_JS_CORE__", pdf_js_content)
