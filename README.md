@@ -74,12 +74,25 @@ Please do the following automatically:
 5. Follow the plugin's `rules/AGENTS.md` and `skills/latex-studio/SKILL.md`:
    - Automatically use my system's default Downloads folder for PDF/ZIP exports (never hardcode another user's drive or path).
    - Always pass `--workspace <my_active_workspace>` to `build_ui.py` and `compile.py`, and `workspace_dir` to MCP tools.
+   - Always save/generate any project images or plots inside `<project_dir>/figures/` and reference them with `\includegraphics[...]{figures/<filename>}` so they appear live in the Overleaf-style file explorer.
    - Generate `latex_studio.html` in the conversation artifact directory (with `userFacing: true`) AND in my active workspace folder so I can open it either in the side panel or in a full browser window.
    - Do not set `UserFacing: true` on any `.md` artifact file so the side panel always stays on LaTeX Studio.
 6. Confirm when setup is complete and give me the clickable `[LaTeX Studio](sidecar://latex-studio/studio/)` link.
 ```
 
-> **Already installed?** Just ask Antigravity to run `git -C ~/.gemini/config/plugins/latex-studio pull` and restart the server to get the latest updates.
+### Already Installed? One-Paste Update Prompt (`v1.2.0`)
+
+If you already have LaTeX Studio installed, paste this into Antigravity to get the **Overleaf-style File Tree Explorer**, **figure upload/preview**, **Dark/Light theme**, **draggable split-pane resizer**, **automatic Bengali (Bangla) rendering**, and **touchpad-safe PDF text selection**:
+
+```markdown
+Update my installed LaTeX Studio plugin to the latest version (v1.2.0) from GitHub:
+1. Pull the latest changes:
+   git -C ~/.gemini/config/plugins/latex-studio pull origin main
+2. Restart the LaTeX Studio backend server (using `ensure_server.py` or restarting the sidecar) so the new file-tree/upload APIs (`server.py`) and automatic Bengali XeTeX support (`runtime_utils.py`) load cleanly.
+3. Rebuild `latex_studio.html` for my active project/workspace using `build_ui.py` (passing `--workspace <my_active_workspace>`).
+4. Always save any generated/added project images inside `<project_dir>/figures/` so they appear automatically in the Overleaf-style sidebar.
+5. Confirm when the update is done and give me the clickable `[LaTeX Studio](sidecar://latex-studio/studio/)` link.
+```
 
 ---
 
