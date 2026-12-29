@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PDF_CACHE_MAX_MB=150
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      curl ca-certificates fontconfig fonts-noto-core fonts-lohit-beng \
+      curl ca-certificates fontconfig fonts-noto-core \
     && rm -rf /var/lib/apt/lists/* \
     && fc-cache -f
 
