@@ -2621,7 +2621,7 @@ __PDF_JS_CORE__
             <span id="accountPillLabel" class="ls-account-pill-label">Sign In</span>
           </button>
 
-          <div id="statusBadge" class="ls-status" role="status" aria-live="polite">
+          <div id="statusBadge" class="ls-status sr-only" role="status" aria-live="polite">
             <span id="statusDot" class="ls-dot ls-dot-success" aria-hidden="true"></span>
             <span id="statusText">Ready</span>
           </div>
@@ -3234,7 +3234,7 @@ __PDF_JS_CORE__
       const statusText = document.getElementById('statusText');
       if (statusText) statusText.innerText = text;
       if (badge) {
-        badge.className = 'ls-status' + (variant ? ` ls-status-${variant}` : '');
+        badge.className = 'ls-status sr-only' + (variant ? ` ls-status-${variant}` : '');
       }
       if (statusDot) {
         const dotMap = { info: 'ls-dot-info', warning: 'ls-dot-warning', danger: 'ls-dot-danger' };
