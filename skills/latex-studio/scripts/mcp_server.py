@@ -9,6 +9,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import runtime_utils
+import cloud_sync
 import server
 
 mcp = FastMCP("latex-studio")
@@ -62,13 +63,22 @@ def create_latex_project(name: str, template: str = "ieee", workspace_dir: str =
 @mcp.tool()
 def compile_latex_project(project_id: str, code: str, filename: str = "main.tex", force: bool = True) -> str:
     """Compiles LaTeX code for a project using Tectonic XeTeX engine and returns status and page count."""
+    sync_note = ""
+    p_dir = runtime_utils.find_project_dir(project_id)
+    if p_dir and cloud_sync.get_project_cloud_info(p_dir):
+        sync_res = cloud_sync.sync_before_compile(p_dir)
+        if sync_res.get("conflict"):
+            names = ", ".join(c.get("path", "") for c in sync_res.get("conflicts", []))
+            return f"Cloud sync conflict detected before compiling ({names}). Please resolve conflicts in LaTeX Studio before overwriting."
+        if sync_res.get("skipped") and sync_res.get("reason") not in ("local_only", "not_signed_in"):
+            sync_note = f"\n(Note: Local compile used; cloud sync skipped: {sync_res.get('reason')})"
     req = server.CompileRequest(project_id=project_id, code=code, filename=filename, force=force)
     res = server.compile_project(req)
     if isinstance(res, dict) and res.get("success"):
-        return f"Compiled successfully in {res.get('compile_time')}s. Page count: {res.get('page_count')}."
+        return f"Compiled successfully in {res.get('compile_time')}s. Page count: {res.get('page_count')}.{sync_note}"
     err = res.get("error") if isinstance(res, dict) else str(res)
     ct = res.get("compile_time", 0) if isinstance(res, dict) else 0
-    return f"Compilation failed in {ct}s:\n{err}"
+    return f"Compilation failed in {ct}s:\n{err}{sync_note}"
 
 
 @mcp.tool()

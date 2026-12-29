@@ -23,6 +23,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import runtime_utils
+import cloud_sync
 
 TECTONIC_BIN = runtime_utils.find_tectonic_bin()
 PROJECTS_ROOT = runtime_utils.DEFAULT_PROJECTS_ROOT
@@ -205,6 +206,22 @@ class RenameEntryRequest(BaseModel):
 class DeleteEntryRequest(BaseModel):
     path: str
 
+class CloudSessionRequest(BaseModel):
+    action: str = "login"
+    username: str
+    password: str
+    api_base: str = ""
+
+class CloudSyncRequest(BaseModel):
+    resolution: Optional[str] = None
+
+class CloudLinkRequest(BaseModel):
+    title: str = ""
+
+class CloudCloneRequest(BaseModel):
+    cloud_project_id: str
+    workspace_dir: str = ""
+
 def _resolve_project_dir(project_id: str) -> Optional[Path]:
     if not runtime_utils.is_valid_project_id(project_id):
         return None
@@ -367,6 +384,7 @@ def get_project_status(project_id: str):
         "pdf_hash": pdf_st["hash"],
         "pdf_mtime": pdf_st["mtime"],
         "has_pdf": pdf_st["exists"],
+        "cloud": cloud_sync.get_project_cloud_info(p_dir),
     }
 
 @app.post("/api/projects/{project_id}/rename")
@@ -620,6 +638,7 @@ def get_project(project_id: str):
         "figures": figures,
         "page_count": page_count,
         "downloads_dir": str(PRIMARY_DOWNLOADS_DIR),
+        "cloud": cloud_sync.get_project_cloud_info(p_dir),
     }
 
 @app.get("/api/projects/{project_id}/tree")
@@ -1015,6 +1034,11 @@ def compile_project(req: CompileRequest):
     pdf_path = p_dir / "main.pdf"
     if proc.returncode == 0 and pdf_path.exists():
         pdf_base64, page_count, pdf_hash, pdf_mtime = _read_pdf_info(pdf_path)
+        if cloud_sync.get_project_cloud_info(p_dir):
+            def _bg_push_cache():
+                cloud_sync.sync_before_compile(p_dir)
+                cloud_sync.push_compiled_pdf_cache(p_dir, compile_time=compile_time, page_count=page_count)
+            threading.Thread(target=_bg_push_cache, daemon=True).start()
         return {
             "success": True,
             "compile_time": compile_time,
@@ -1145,6 +1169,101 @@ def open_explorer(req: OpenExplorerRequest):
             return {"success": True, "opened": str(PRIMARY_DOWNLOADS_DIR)}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Could not open file manager: {e}")
+
+@app.get("/api/cloud/session")
+def get_cloud_session():
+    auth = cloud_sync.load_cloud_auth()
+    if not auth:
+        return {"signed_in": False, "api_base": cloud_sync.DEFAULT_COLLAB_API_BASE}
+    return {
+        "signed_in": True,
+        "username": auth.get("username"),
+        "user_id": auth.get("user_id"),
+        "api_base": auth.get("api_base") or cloud_sync.DEFAULT_COLLAB_API_BASE,
+        "access_token": auth.get("access_token"),
+        "refresh_token": auth.get("refresh_token"),
+    }
+
+@app.post("/api/cloud/session")
+def set_cloud_session(req: CloudSessionRequest):
+    api_base = (req.api_base or cloud_sync.DEFAULT_COLLAB_API_BASE).rstrip("/")
+    client = cloud_sync.CloudClient(api_base=api_base)
+    try:
+        if req.action == "signup":
+            session = client.signup(req.username, req.password)
+        else:
+            session = client.login(req.username, req.password)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    auth = cloud_sync.save_cloud_auth(session, api_base=api_base)
+    return {
+        "signed_in": True,
+        "username": auth["username"],
+        "user_id": auth["user_id"],
+        "api_base": auth["api_base"],
+        "access_token": auth["access_token"],
+        "refresh_token": auth["refresh_token"],
+    }
+
+@app.delete("/api/cloud/session")
+def delete_cloud_session():
+    cloud_sync.clear_cloud_auth()
+    return {"signed_in": False}
+
+@app.post("/api/cloud/projects/{project_id}/link")
+def link_local_project_cloud(project_id: str, req: CloudLinkRequest):
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
+        raise HTTPException(status_code=404, detail="Project not found")
+    client = cloud_sync.CloudClient.from_saved_auth()
+    if not client:
+        raise HTTPException(status_code=401, detail="Please sign in to Cloud first")
+    existing = cloud_sync.get_project_cloud_info(p_dir)
+    if existing:
+        return {"success": True, "already_linked": True, "cloud": existing}
+    try:
+        res = cloud_sync.link_project_to_cloud(p_dir, client, title=req.title or None)
+        pdf_path = p_dir / "main.pdf"
+        if pdf_path.exists():
+            _, pc, _, _ = _read_pdf_info(pdf_path)
+            threading.Thread(
+                target=cloud_sync.push_compiled_pdf_cache,
+                args=(p_dir, client, 0.0, pc),
+                daemon=True,
+            ).start()
+        return res
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/cloud/projects/{project_id}/sync")
+def sync_local_project_cloud(project_id: str, req: CloudSyncRequest):
+    p_dir = _resolve_project_dir(project_id)
+    if not p_dir or not p_dir.exists():
+        raise HTTPException(status_code=404, detail="Project not found")
+    client = cloud_sync.CloudClient.from_saved_auth()
+    if not client:
+        raise HTTPException(status_code=401, detail="Please sign in to Cloud first")
+    try:
+        res = cloud_sync.reconcile_local_with_cloud(p_dir, client, resolution=req.resolution)
+        if res.get("status") == "conflict":
+            return JSONResponse(status_code=409, content=res)
+        return res
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/cloud/clone")
+def clone_cloud_project_endpoint(req: CloudCloneRequest):
+    client = cloud_sync.CloudClient.from_saved_auth()
+    if not client:
+        raise HTTPException(status_code=401, detail="Please sign in to Cloud first")
+    extra_ws = Path(req.workspace_dir) if req.workspace_dir else None
+    if extra_ws and extra_ws.exists():
+        runtime_utils.register_workspace_dir(extra_ws)
+    dest_root = runtime_utils.get_default_creation_root(extra_dir=extra_ws, create=True)
+    try:
+        return cloud_sync.clone_cloud_project(req.cloud_project_id, client, dest_root)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 def _start_aux_fixed_server(exclude_port: int):
     """Binds a predictable fixed port alongside Antigravity's ephemeral sidecar port

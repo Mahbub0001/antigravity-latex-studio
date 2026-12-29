@@ -7,6 +7,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import runtime_utils
+import cloud_sync
 
 TECTONIC_BIN = runtime_utils.find_tectonic_bin()
 
@@ -27,6 +28,13 @@ def compile_project(project_name: str, workspace_dir: Path = None):
         print(f"Error: main.tex not found in {p_dir}")
         sys.exit(1)
 
+    sync_res = cloud_sync.sync_before_compile(p_dir)
+    if sync_res.get("conflict"):
+        names = ", ".join(c.get("path", "") for c in sync_res.get("conflicts", []))
+        print(f"Warning: Cloud sync conflict on {names}. Resolve in LaTeX Studio before pushing.")
+    elif sync_res.get("skipped") and sync_res.get("reason") not in ("local_only", "not_signed_in"):
+        print(f"Note: Local compile continuing; cloud sync skipped ({sync_res.get('reason')}).")
+
     print(f"Compiling {tex_file} using {runtime_utils.get_tectonic_version(TECTONIC_BIN)}...")
     proc, dt = runtime_utils.compile_tex_with_tectonic(
         TECTONIC_BIN, tex_file, p_dir, prefer_cached=True, synctex=True
@@ -36,6 +44,8 @@ def compile_project(project_name: str, workspace_dir: Path = None):
     if proc.returncode == 0 and pdf_file.exists():
         print(f"Compilation successful in {dt}s!")
         print(f"Output: {pdf_file} ({pdf_file.stat().st_size} bytes)")
+        if not sync_res.get("conflict"):
+            cloud_sync.push_compiled_pdf_cache(p_dir, compile_time=dt, page_count=0)
     else:
         print(f"Compilation failed in {dt}s:")
         print(proc.stderr or proc.stdout)
