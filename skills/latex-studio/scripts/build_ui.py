@@ -6996,26 +6996,74 @@ __PDF_JS_CORE__
 
     async function syncCurrentProjectNow() {
       if (pureCloudMode || !activeCloudProjectId) return;
+      const btn = document.getElementById('shareSyncNowBtn');
+      const errEl = document.getElementById('shareErrorMsg');
+      if (errEl) errEl.classList.add('hidden');
+      if (btn) { btn.disabled = true; btn.innerText = 'Syncing...'; }
       try {
-        const res = await fetch(`${API_BASE}/api/cloud/projects/${encodeURIComponent(currentProjectId)}/sync`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
-        });
-        const data = await res.json();
-        if (res.status === 409) {
-          showConflictBanner(data.conflicts[0].path, `Cloud conflict on ${data.conflicts.map(c => c.path).join(', ')}`);
-          closeShareModal();
-          return;
+        let usedLocalSync = false;
+        if (backendOnline) {
+          try {
+            const res = await fetch(`${API_BASE}/api/cloud/projects/${encodeURIComponent(currentProjectId)}/sync`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({}),
+            });
+            if (res.status !== 404 && res.status !== 401) {
+              usedLocalSync = true;
+              const data = await res.json();
+              if (res.status === 409) {
+                showConflictBanner(data.conflicts[0].path, `Cloud conflict on ${data.conflicts.map(c => c.path).join(', ')}`);
+                closeShareModal();
+                return;
+              }
+              if (!res.ok) throw new Error(data.detail || data.error || 'Sync failed');
+              activeCloudRevision = data.cloud_revision || activeCloudRevision;
+              document.getElementById('shareStatusMsg').innerText = `Cloud Synced (rev #${activeCloudRevision})`;
+              await checkDiskSync();
+              showToast('Cloud Synced', `Pulled ${data.pulled.length}, Pushed ${data.pushed.length}`, false);
+              return;
+            }
+          } catch (proxyErr) {
+            if (usedLocalSync) throw proxyErr;
+          }
         }
-        if (res.ok) {
-          activeCloudRevision = data.cloud_revision || activeCloudRevision;
-          document.getElementById('shareStatusMsg').innerText = `Cloud Synced (rev #${activeCloudRevision})`;
-          await checkDiskSync();
-          showToast('Cloud Synced', `Pulled ${data.pulled.length}, Pushed ${data.pushed.length}`, false);
+        // Direct fallback: push all text files, all binary assets (figures/*), and cached PDF
+        const textItems = (projectFiles || []).map((rel) => ({
+          path: rel,
+          content_text: fileContents[rel] || '',
+        }));
+        if (textItems.length) {
+          const snap = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/files/snapshot`, {
+            method: 'POST',
+            body: JSON.stringify({ files: textItems }),
+          });
+          activeCloudRevision = snap.cloud_revision || activeCloudRevision;
         }
+        const binCount = await uploadLocalBinariesToCloud(activeCloudProjectId, btn);
+        if (currentPdfBase64) {
+          try {
+            const info = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/manifest`);
+            if (info.source_hash) {
+              await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/cache-pdf`, {
+                method: 'POST',
+                body: JSON.stringify({
+                  source_hash: info.source_hash,
+                  pdf_base64: currentPdfBase64,
+                  page_count: currentPdfDoc ? currentPdfDoc.numPages : 1,
+                  compile_time: 0,
+                }),
+              });
+            }
+          } catch (e) {}
+        }
+        document.getElementById('shareStatusMsg').innerText = `Cloud Synced (rev #${activeCloudRevision}) · ${binCount} assets uploaded`;
+        showToast('Cloud Synced', `Synced ${textItems.length} source files & ${binCount} figures/assets.`, false);
       } catch (err) {
+        if (errEl) { errEl.innerText = err.message; errEl.classList.remove('hidden'); }
         showToast('Sync Failed', err.message, false);
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerText = 'Sync Now'; }
       }
     }
 
