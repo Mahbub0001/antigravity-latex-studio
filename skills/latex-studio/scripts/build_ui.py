@@ -2283,6 +2283,122 @@ __PDF_JS_CORE__
     }
 
     /* =====================================================================
+       COLLABORATION & CLOUD SYNC UI (Minimal, Accessible, Theme-Safe)
+       ===================================================================== */
+    .ls-presence-strip {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      margin-right: 2px;
+    }
+    .ls-presence-avatar {
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      background-color: var(--brand-soft);
+      border: 1.5px solid var(--brand-border);
+      color: var(--brand-text);
+      font-size: 10.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      text-transform: uppercase;
+      user-select: none;
+    }
+    .ls-viewer-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background-color: var(--warning-soft);
+      border: 1px solid var(--warning-border);
+      color: var(--warning-text);
+    }
+    .ls-auth-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 3px;
+      border-radius: 8px;
+      background-color: var(--bg-surface-alt);
+      border: 1px solid var(--border-subtle);
+    }
+    .ls-auth-tab {
+      border: 0;
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      background: transparent;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+    .ls-auth-tab.is-active {
+      background-color: var(--bg-elevated);
+      color: var(--text-primary);
+    }
+    .ls-modal-err {
+      margin: 0;
+      padding: 8px 10px;
+      border-radius: 7px;
+      font-size: 12px;
+      color: var(--danger-text);
+      background-color: var(--danger-soft);
+      border: 1px solid var(--danger-border);
+    }
+    .ls-collab-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 190px;
+      overflow-y: auto;
+    }
+    .ls-collab-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background-color: var(--bg-surface-alt);
+      border: 1px solid var(--border-subtle);
+      font-size: 12.5px;
+    }
+    .ls-collab-user {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+    .ls-collab-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .ls-cloud-role-pill {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background-color: var(--brand-soft);
+      border: 1px solid var(--brand-border);
+      color: var(--brand-text);
+      margin-left: 6px;
+    }
+    .ls-cloud-row-box {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* =====================================================================
        RESPONSIVE BREAKPOINTS (Auxiliary Side Panel & Full Browser)
        ===================================================================== */
     .hide-sm { display: inline-flex; }
@@ -2481,10 +2597,22 @@ __PDF_JS_CORE__
           </button>
 
           <span id="currentFileNameBadge" class="ls-file-pill hide-lg">main.tex</span>
+          <span id="viewerOnlyBadge" class="ls-viewer-badge hidden" role="status" aria-live="polite">View Only</span>
         </div>
 
         <!-- Right Group: Status, Preferences, Primary Compile, Exports -->
         <div class="ls-header-group">
+          <div id="presenceStrip" class="ls-presence-strip hidden" aria-label="Active collaborators"></div>
+
+          <button id="shareCollabBtn" onclick="openShareModal()" class="ls-btn ls-btn-surface" title="Share & collaborate by username" aria-label="Share project and manage collaborators">
+            <span id="shareCloudDot" class="ls-dot ls-dot-muted" aria-hidden="true"></span>
+            <span class="hide-md">Share</span>
+          </button>
+
+          <button id="accountPillBtn" onclick="openAuthModal()" class="ls-btn ls-btn-ghost" title="Cloud account (username & password)" aria-label="Sign in or manage cloud account">
+            <span id="accountPillLabel">Sign In</span>
+          </button>
+
           <div id="statusBadge" class="ls-status" role="status" aria-live="polite">
             <span id="statusDot" class="ls-dot ls-dot-success" aria-hidden="true"></span>
             <span id="statusText">Ready</span>
@@ -2747,6 +2875,124 @@ __PDF_JS_CORE__
     </div>
   </div>
 
+  <!-- MODAL 6: Username/Password Cloud Auth Modal -->
+  <div id="authModal" class="ls-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="authModalTitle" onclick="if(event.target===this) closeAuthModal()">
+    <div class="ls-modal-card">
+      <div class="ls-modal-head">
+        <h3 id="authModalTitle" class="ls-modal-title">
+          <span class="ls-modal-badge" aria-hidden="true">
+            <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
+          </span>
+          <span>Cloud Account</span>
+        </h3>
+        <button onclick="closeAuthModal()" class="ls-btn ls-btn-icon-sm" style="font-size:18px; color:var(--text-muted);" aria-label="Close account modal">&times;</button>
+      </div>
+
+      <div id="authSignedOutView" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="ls-auth-tabs" role="tablist" aria-label="Authentication mode">
+          <button id="authTabLogin" role="tab" aria-selected="true" class="ls-auth-tab is-active" onclick="setAuthMode('login')">Sign In</button>
+          <button id="authTabSignup" role="tab" aria-selected="false" class="ls-auth-tab" onclick="setAuthMode('signup')">Create Account</button>
+        </div>
+        <div>
+          <label for="authUsernameInput" class="ls-label">Username</label>
+          <input type="text" id="authUsernameInput" autocomplete="username" class="ls-input" placeholder="e.g. mahbub_01" onkeydown="if(event.key==='Enter') submitAuthModal()" />
+          <p class="ls-help">3–32 lowercase chars: letters, numbers, <code>_</code>, <code>.</code>, <code>-</code></p>
+        </div>
+        <div>
+          <label for="authPasswordInput" class="ls-label">Password</label>
+          <input type="password" id="authPasswordInput" autocomplete="current-password" class="ls-input" placeholder="At least 8 characters" onkeydown="if(event.key==='Enter') submitAuthModal()" />
+        </div>
+        <p id="authErrorMsg" role="alert" class="ls-modal-err hidden"></p>
+        <div class="ls-modal-foot">
+          <button onclick="closeAuthModal()" class="ls-btn ls-btn-ghost ls-btn-lg">Cancel</button>
+          <button onclick="submitAuthModal()" id="submitAuthBtn" class="ls-btn ls-btn-primary ls-btn-lg">Sign In</button>
+        </div>
+      </div>
+
+      <div id="authSignedInView" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="ls-collab-row">
+          <div class="ls-collab-user">
+            <span id="authAvatarBadge" class="ls-presence-avatar">U</span>
+            <div>
+              <div id="authSignedInUsername" style="font-weight:600;">@user</div>
+              <div style="font-size:11px; color:var(--text-muted);">Cloud sync ready &bull; Username-only account</div>
+            </div>
+          </div>
+          <span class="ls-state-pill compiled">Active</span>
+        </div>
+        <div class="ls-modal-foot">
+          <button onclick="closeAuthModal()" class="ls-btn ls-btn-ghost ls-btn-lg">Close</button>
+          <button onclick="logoutCloud()" class="ls-btn ls-btn-danger ls-btn-lg">Sign Out</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 7: Share & Collaborator Permissions Modal -->
+  <div id="shareModal" class="ls-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shareModalTitle" onclick="if(event.target===this) closeShareModal()">
+    <div class="ls-modal-card">
+      <div class="ls-modal-head">
+        <h3 id="shareModalTitle" class="ls-modal-title">
+          <span class="ls-modal-badge" aria-hidden="true">
+            <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+          </span>
+          <span>Share &amp; Collaborate</span>
+        </h3>
+        <button onclick="closeShareModal()" class="ls-btn ls-btn-icon-sm" style="font-size:18px; color:var(--text-muted);" aria-label="Close share modal">&times;</button>
+      </div>
+
+      <p id="shareStatusMsg" role="status" class="ls-help" style="margin:0;"></p>
+      <p id="shareErrorMsg" role="alert" class="ls-modal-err hidden"></p>
+
+      <!-- State A: Local project not yet cloud-linked -->
+      <div id="shareUnlinkedView" style="display:flex; flex-direction:column; gap:12px;">
+        <p style="margin:0; font-size:12.5px; color:var(--text-secondary); line-height:1.5;">
+          Sync this project to the cloud so collaborators can edit or view it even when your PC is turned off. Changes sync back automatically when you return.
+        </p>
+        <div class="ls-modal-foot">
+          <button onclick="closeShareModal()" class="ls-btn ls-btn-ghost ls-btn-lg">Cancel</button>
+          <button id="enableCloudShareBtn" onclick="enableCloudShare()" class="ls-btn ls-btn-primary ls-btn-lg">Enable Cloud Sync &amp; Share</button>
+        </div>
+      </div>
+
+      <!-- State B: Cloud-linked project -->
+      <div id="shareLinkedView" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+        <div>
+          <label for="shareLinkInput" class="ls-label">Share Link</label>
+          <div class="ls-cloud-row-box">
+            <input type="text" id="shareLinkInput" class="ls-input" readonly />
+            <button onclick="copyShareLink()" class="ls-btn ls-btn-soft-brand" style="white-space:nowrap;">Copy Link</button>
+          </div>
+        </div>
+
+        <div id="shareInviteBox">
+          <label for="inviteUsernameInput" class="ls-label">Add Collaborator by Username</label>
+          <div class="ls-cloud-row-box">
+            <input type="text" id="inviteUsernameInput" class="ls-input" placeholder="username" onkeydown="if(event.key==='Enter') inviteCollaborator()" />
+            <select id="inviteRoleSelect" class="ls-input ls-select" style="width:110px;" aria-label="Collaborator role">
+              <option value="editor">Editor</option>
+              <option value="viewer">Viewer</option>
+            </select>
+            <button id="inviteAddBtn" onclick="inviteCollaborator()" class="ls-btn ls-btn-primary">Add</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="ls-label" style="margin-bottom:6px;">People with access</div>
+          <div id="shareMembersList" class="ls-collab-list"></div>
+        </div>
+
+        <div class="ls-modal-foot" style="justify-content:space-between; flex-wrap:wrap;">
+          <div style="display:flex; gap:6px;">
+            <button id="shareSyncNowBtn" onclick="syncCurrentProjectNow()" class="ls-btn ls-btn-ghost ls-btn-sm">Sync Now</button>
+            <button id="saveLocalCopyBtn" onclick="saveCloudProjectLocally()" class="ls-btn ls-btn-soft-brand ls-btn-sm hidden">Save Local Copy</button>
+          </div>
+          <button onclick="closeShareModal()" class="ls-btn ls-btn-ghost ls-btn-lg">Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL 1: Rename Project Modal -->
   <div id="renameModal" class="ls-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="renameModalTitle" onclick="if(event.target===this) closeRenameModal()">
     <div class="ls-modal-card">
@@ -2833,9 +3079,27 @@ __PDF_JS_CORE__
 
   <script>
     const FALLBACK_API_BASE = __API_BASE__;
+    const CLOUD_CONFIG = __CLOUD_CONFIG__;
     const CANDIDATE_PORTS = [17357, 17358, 17359, 27357, 27358, 37357, 47357, 8757, 9857, 7357];
-    let API_BASE = window.location.protocol.startsWith('http') ? window.location.origin : FALLBACK_API_BASE;
+    let API_BASE = CLOUD_CONFIG.isWebMode ? '' : (window.location.protocol.startsWith('http') ? window.location.origin : FALLBACK_API_BASE);
     let backendOnline = false;
+    let pureCloudMode = !!CLOUD_CONFIG.isWebMode;
+    let cloudSession = null;
+    let cloudAuthMode = 'login';
+    let cloudProjectsList = [];
+    let activeCloudProjectId = null;
+    let activeCloudRole = 'owner';
+    let activeCloudMembers = [];
+    let activeCloudRevision = 0;
+    let activeCloudSyncTimer = null;
+    let activeCloudChannel = null;
+    let activeYDoc = null;
+    let yjsBroadcastTimer = null;
+    let yjsPendingUpdates = [];
+    let yjsSnapshotTimer = null;
+    let supabaseClient = null;
+    let yjsModule = null;
+    let applyingRemoteYjs = false;
     let pageObserver = null;
     let pageRenderGeneration = 0;
     let pdfLoadGeneration = 0;
@@ -2849,6 +3113,7 @@ __PDF_JS_CORE__
     let currentPdfHash = __PDF_HASH__;
     let currentPdfDoc = null;
     let firstPageUnscaledWidth = 595;
+    let pageAspectRatios = {};
 
     let projectFiles = __PROJECT_FILES__;
     let fileContents = __FILE_CONTENTS__;
@@ -3126,7 +3391,7 @@ __PDF_JS_CORE__
     }
 
     async function checkDiskSync() {
-      if (!backendOnline || !currentProjectId || currentView !== 'studio' || isCompiling || syncCheckInFlight) return;
+      if (pureCloudMode || !backendOnline || !currentProjectId || currentView !== 'studio' || isCompiling || syncCheckInFlight) return;
       const reqProjId = currentProjectId;
       syncCheckInFlight = true;
       try {
@@ -3299,6 +3564,8 @@ __PDF_JS_CORE__
         }
         if (e.key === 'Escape') {
           hideTreeContextMenu();
+          closeAuthModal();
+          closeShareModal();
           closeRenameModal();
           closeDeleteModal();
           closeNewProjectModal();
@@ -3312,20 +3579,33 @@ __PDF_JS_CORE__
         }
       });
 
-      document.getElementById('latexCode').addEventListener('input', () => {
-        fileContents[activeFile] = document.getElementById('latexCode').value;
+      const el = document.getElementById('latexCode');
+      el.addEventListener('input', () => {
+        if (pureCloudMode && activeCloudRole === 'viewer') return;
+        const val = el.value;
+        fileContents[activeFile] = val;
         dirtyFiles[activeFile] = true;
         clearEditorHighlight();
         updateDirtyUI();
         updateLineNumbers();
+        if (activeCloudProjectId && !applyingRemoteYjs) {
+          pushLocalTextToYjs(activeFile, val);
+          scheduleCloudSnapshotSave();
+        }
         if (!conflictPaused) scheduleAutoCompile();
       });
 
       const pagesViewportEl = document.getElementById('pagesViewport');
       pagesViewportEl.addEventListener('wheel', (e) => {
-        if (e.ctrlKey) {
+        if (e.ctrlKey || e.metaKey) {
           e.preventDefault();
-          stepZoom(e.deltaY < 0 ? 5 : -5);
+          const delta = normalizeWheelZoomDelta(e.deltaY);
+          applyZoom(currentZoom + delta, {
+            anchorClientX: e.clientX,
+            anchorClientY: e.clientY,
+            deferRender: true,
+            fromAutoFit: false,
+          });
         }
       }, { passive: false });
       pagesViewportEl.addEventListener('dblclick', handlePdfDoubleClick);
@@ -3507,16 +3787,41 @@ __PDF_JS_CORE__
       const emptyState = document.getElementById('projectsEmptyState');
       const countBadge = document.getElementById('dashProjectCountBadge');
 
-      countBadge.innerText = list.length;
+      countBadge.innerText = list.length + (cloudProjectsList ? cloudProjectsList.length : 0);
 
-      if (!list || list.length === 0) {
+      if ((!list || list.length === 0) && (!cloudProjectsList || cloudProjectsList.length === 0)) {
         tbody.innerHTML = '';
         emptyState.classList.remove('hidden');
         return;
       }
 
       emptyState.classList.add('hidden');
-      tbody.innerHTML = list.map(p => `
+      const cloudRows = (cloudProjectsList || []).map(cp => {
+        const roleLabel = cp.role === 'owner' ? 'Owner' : `Shared · ${cp.role}`;
+        return `
+        <tr>
+          <td>
+            <div style="display:flex; align-items:center; gap:11px;">
+              <div class="ls-proj-icon" aria-hidden="true">
+                <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z"/></svg>
+              </div>
+              <div style="min-width:0;">
+                <button data-cid="${escapeHtml(cp.id)}" onclick="openCloudProjectDirect(this.dataset.cid)" class="ls-proj-name-btn">
+                  ${escapeHtml(cp.title)}<span class="ls-cloud-role-pill">${escapeHtml(roleLabel)}</span>
+                </button>
+                <div class="ls-proj-path">Cloud &bull; @${escapeHtml(cp.owner_username || 'owner')}</div>
+              </div>
+            </div>
+          </td>
+          <td><span class="ls-class-badge">${escapeHtml(cp.doc_class || 'article')}</span></td>
+          <td><span class="ls-state-pill compiled">rev #${escapeHtml(cp.cloud_revision || 1)}</span></td>
+          <td style="color:var(--text-secondary); font-size:12px; white-space:nowrap;">${escapeHtml(String(cp.updated_at || '').slice(0, 10) || 'Recently')}</td>
+          <td style="text-align:right; white-space:nowrap;">
+            <button data-cid="${escapeHtml(cp.id)}" onclick="openCloudProjectDirect(this.dataset.cid)" class="ls-btn ls-btn-soft-brand ls-btn-sm">Open Cloud</button>
+          </td>
+        </tr>`;
+      }).join('');
+      tbody.innerHTML = cloudRows + (list || []).map(p => `
         <tr>
           <td>
             <div style="display:flex; align-items:center; gap:11px;">
@@ -3734,7 +4039,9 @@ __PDF_JS_CORE__
 
         try {
           const p1 = await currentPdfDoc.getPage(1);
-          firstPageUnscaledWidth = p1.getViewport({ scale: 1 }).width || 595;
+          const vp1 = p1.getViewport({ scale: 1 });
+          firstPageUnscaledWidth = vp1.width || 595;
+          pageAspectRatios[1] = vp1.width > 0 ? (vp1.height / vp1.width) : 1.414;
         } catch (e) {
           firstPageUnscaledWidth = 595;
         }
@@ -3773,6 +4080,9 @@ __PDF_JS_CORE__
         const textLayerDiv = container.querySelector('.textLayer');
 
         const unscaledViewport = page.getViewport({ scale: 1 });
+        if (unscaledViewport.width > 0) {
+          pageAspectRatios[pageNum] = unscaledViewport.height / unscaledViewport.width;
+        }
         const scale = targetWidth / unscaledViewport.width;
         const dpr = window.devicePixelRatio || 1.5;
 
@@ -4984,15 +5294,129 @@ __PDF_JS_CORE__
       });
     }
 
+    // ZOOM_MATH_START
+    function clampZoom(val) {
+      const n = Number(val);
+      if (!isFinite(n)) return 100;
+      return Math.max(20, Math.min(300, Math.round(n * 10) / 10));
+    }
+
+    function normalizeWheelZoomDelta(deltaY) {
+      const d = Number(deltaY);
+      if (!isFinite(d) || d === 0) return 0;
+      if (Math.abs(d) < 40) {
+        return Math.max(-15, Math.min(15, -d * 0.35));
+      }
+      return d < 0 ? 6 : -6;
+    }
+
+    function computeAnchoredZoomScroll(opts) {
+      const rb = opts && opts.rectBefore;
+      const ra = opts && opts.rectAfter;
+      const curL = Number(opts && opts.scrollLeft) || 0;
+      const curT = Number(opts && opts.scrollTop) || 0;
+      if (!rb || !ra || rb.width <= 0 || rb.height <= 0 || ra.width <= 0 || ra.height <= 0) {
+        return { scrollLeft: curL, scrollTop: curT };
+      }
+      const ax = Number(opts.anchorX);
+      const ay = Number(opts.anchorY);
+      if (!isFinite(ax) || !isFinite(ay)) {
+        return { scrollLeft: curL, scrollTop: curT };
+      }
+      const u = (ax - rb.left) / rb.width;
+      const v = (ay - rb.top) / rb.height;
+      return {
+        scrollLeft: curL + ((ra.left + u * ra.width) - ax),
+        scrollTop: curT + ((ra.top + v * ra.height) - ay),
+      };
+    }
+    // ZOOM_MATH_END
+
+    let zoomRenderTimer = null;
+
+    function findZoomAnchor(viewport, clientX, clientY) {
+      const wrappers = viewport.querySelectorAll('.pdf-page-container .page-wrapper');
+      if (!wrappers.length) return null;
+      const vRect = viewport.getBoundingClientRect();
+      const ax = isFinite(clientX) ? clientX : (vRect.left + vRect.width / 2);
+      const ay = isFinite(clientY) ? clientY : (vRect.top + vRect.height / 2);
+      let best = null;
+      let bestDist = Infinity;
+      for (let i = 0; i < wrappers.length; i++) {
+        const w = wrappers[i];
+        const r = w.getBoundingClientRect();
+        if (ax >= r.left && ax <= r.right && ay >= r.top && ay <= r.bottom) {
+          return { el: w, rect: r, ax, ay };
+        }
+        const dy = ay < r.top ? (r.top - ay) : (ay > r.bottom ? (ay - r.bottom) : 0);
+        const dx = ax < r.left ? (r.left - ax) : (ax > r.right ? (ax - r.right) : 0);
+        const dist = dy * 4 + dx;
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = { el: w, rect: r, ax, ay };
+        }
+      }
+      return best;
+    }
+
+    function applyZoom(newPercent, opts = {}) {
+      if (!opts.fromAutoFit) pdfAutoFit = false;
+      const clamped = clampZoom(newPercent);
+      const prevZoom = currentZoom;
+      currentZoom = clamped;
+      const zoomInput = document.getElementById('zoomInput');
+      if (zoomInput) zoomInput.value = Math.round(currentZoom);
+
+      const viewport = document.getElementById('pagesViewport');
+      if (viewport && Math.abs(currentZoom - prevZoom) > 0.01) {
+        const anchor = findZoomAnchor(viewport, opts.anchorClientX, opts.anchorClientY);
+        const targetWidth = Math.round((firstPageUnscaledWidth || 595) * (currentZoom / 100));
+        const containers = viewport.querySelectorAll('.pdf-page-container');
+        containers.forEach((c) => {
+          const pNum = parseInt(c.dataset.pageNum || '1', 10);
+          const ratio = pageAspectRatios[pNum] || pageAspectRatios[1] || 1.414;
+          const h = Math.round(targetWidth * ratio);
+          const wrapper = c.querySelector('.page-wrapper');
+          const canvas = c.querySelector('.pdf-canvas');
+          if (wrapper) {
+            wrapper.style.width = targetWidth + 'px';
+            wrapper.style.height = h + 'px';
+          }
+          if (canvas) {
+            canvas.style.width = targetWidth + 'px';
+            canvas.style.height = h + 'px';
+          }
+        });
+        if (anchor) {
+          const next = computeAnchoredZoomScroll({
+            rectBefore: anchor.rect,
+            rectAfter: anchor.el.getBoundingClientRect(),
+            anchorX: anchor.ax,
+            anchorY: anchor.ay,
+            scrollLeft: viewport.scrollLeft,
+            scrollTop: viewport.scrollTop,
+          });
+          viewport.scrollLeft = Math.max(0, next.scrollLeft);
+          viewport.scrollTop = Math.max(0, next.scrollTop);
+        }
+      }
+
+      if (zoomRenderTimer) clearTimeout(zoomRenderTimer);
+      if (opts.deferRender) {
+        zoomRenderTimer = setTimeout(() => {
+          renderAllPages();
+        }, 120);
+      } else {
+        renderAllPages();
+      }
+    }
+
     function setExactZoom(newPercent, fromAutoFit = false) {
-      if (!fromAutoFit) pdfAutoFit = false;
-      currentZoom = Math.max(20, Math.min(300, Math.round(newPercent)));
-      document.getElementById('zoomInput').value = currentZoom;
-      renderAllPages();
+      applyZoom(newPercent, { fromAutoFit, deferRender: false });
     }
 
     function stepZoom(delta) {
-      setExactZoom(currentZoom + delta, false);
+      applyZoom(currentZoom + delta, { fromAutoFit: false, deferRender: false });
     }
 
     function onZoomInputDebounced(val) {
@@ -5392,6 +5816,47 @@ __PDF_JS_CORE__
     }
 
     async function triggerCompile(isAuto = false, force = false) {
+      if (pureCloudMode && activeCloudProjectId) {
+        if (activeCloudRole === 'viewer' || isCompiling) return;
+        isCompiling = true;
+        const btn = document.getElementById('recompileBtn');
+        const timeReadout = document.getElementById('compileTime');
+        const progressLine = document.getElementById('compileProgressLine');
+        const livePill = document.getElementById('liveCompilingPill');
+        btn.disabled = true;
+        setStatusBadge('info', 'Cloud Compiling...', true);
+        progressLine.classList.remove('hidden');
+        livePill.classList.remove('hidden');
+        livePill.classList.add('flex');
+        try {
+          await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/files/snapshot`, {
+            method: 'POST',
+            body: JSON.stringify({ files: [{ path: activeFile, content_text: document.getElementById('latexCode').value }] }),
+          });
+          const data = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/compile`, { method: 'POST' });
+          if (data.success && data.pdf_base64) {
+            currentPdfBase64 = data.pdf_base64;
+            currentPdfHash = data.source_hash || '';
+            await renderPdfFromBase64(currentPdfBase64, true);
+            timeReadout.innerHTML = `&#10003; ${data.compile_time || 0}s${data.cached ? ' (cached)' : ''}`;
+            setStatusBadge('', data.cached ? 'Cached' : 'Compiled', false);
+            dismissErrorDrawer();
+          } else {
+            setStatusBadge('warning', 'Compile Notice', false);
+            showErrorDrawer(data.error || 'Cloud compilation failed.');
+          }
+        } catch (err) {
+          setStatusBadge('warning', 'Worker Notice', false);
+          showErrorDrawer(err.message || 'Cloud compile worker unavailable.');
+        } finally {
+          isCompiling = false;
+          btn.disabled = activeCloudRole === 'viewer';
+          progressLine.classList.add('hidden');
+          livePill.classList.add('hidden');
+          livePill.classList.remove('flex');
+        }
+        return;
+      }
       if (conflictPaused && !force) return;
       if (isCompiling) {
         pendingCompile = true;
@@ -5721,7 +6186,685 @@ __PDF_JS_CORE__
       }
     }
 
-    window.addEventListener('DOMContentLoaded', init);
+    /* =====================================================================
+       CLOUD AUTH, SHARING, RBAC & YJS REALTIME COLLABORATION
+       ===================================================================== */
+    function getCloudApiBase() {
+      return (CLOUD_CONFIG.apiBase || '').replace(/\\/+$/, '');
+    }
+
+    async function cloudFetch(path, opts = {}) {
+      const base = getCloudApiBase();
+      if (!base) throw new Error('Cloud API URL not configured');
+      const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+      if (cloudSession && cloudSession.access_token) {
+        headers['Authorization'] = `Bearer ${cloudSession.access_token}`;
+      }
+      const res = await fetch(`${base}${path}`, Object.assign({}, opts, { headers }));
+      let data = {};
+      try { data = await res.json(); } catch (e) {}
+      if (res.status === 401 && cloudSession && cloudSession.refresh_token && !opts._retried && path !== '/auth/refresh') {
+        const refreshed = await refreshCloudToken();
+        if (refreshed) return cloudFetch(path, Object.assign({}, opts, { _retried: true }));
+      }
+      if (!res.ok) {
+        const err = new Error(data.error || data.detail || `HTTP ${res.status}`);
+        err.status = res.status;
+        err.data = data;
+        throw err;
+      }
+      return data;
+    }
+
+    async function refreshCloudToken() {
+      if (!cloudSession || !cloudSession.refresh_token) return false;
+      try {
+        const base = getCloudApiBase();
+        const res = await fetch(`${base}/auth/refresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: cloudSession.refresh_token }),
+        });
+        if (!res.ok) return false;
+        const data = await res.json();
+        if (!data.access_token) return false;
+        cloudSession = {
+          access_token: data.access_token,
+          refresh_token: data.refresh_token || cloudSession.refresh_token,
+          username: (data.user && data.user.username) || cloudSession.username,
+          user_id: (data.user && data.user.id) || cloudSession.user_id,
+        };
+        persistCloudSessionLocal();
+        updateCloudHeaderUI();
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function persistCloudSessionLocal() {
+      try {
+        if (cloudSession && cloudSession.access_token) {
+          window.localStorage.setItem('latexStudioCloudSession', JSON.stringify(cloudSession));
+        } else {
+          window.localStorage.removeItem('latexStudioCloudSession');
+        }
+      } catch (e) {}
+    }
+
+    async function initCloudSession() {
+      try {
+        const saved = window.localStorage.getItem('latexStudioCloudSession');
+        if (saved) cloudSession = JSON.parse(saved);
+      } catch (e) {}
+      if (!pureCloudMode && backendOnline) {
+        try {
+          const res = await fetch(`${API_BASE}/api/cloud/session`, { cache: 'no-store' });
+          if (res.ok) {
+            const d = await res.json();
+            if (d.signed_in && d.access_token) {
+              cloudSession = {
+                access_token: d.access_token,
+                refresh_token: d.refresh_token || '',
+                username: d.username,
+                user_id: d.user_id,
+              };
+              persistCloudSessionLocal();
+            }
+          }
+        } catch (e) {}
+      }
+      updateCloudHeaderUI();
+      if (cloudSession && cloudSession.access_token) {
+        await fetchCloudProjectsList();
+      }
+      const params = new URLSearchParams(window.location.search);
+      const cloudParam = params.get('cloud');
+      if (cloudParam) {
+        if (cloudSession && cloudSession.access_token) {
+          await openCloudProjectDirect(cloudParam);
+        } else {
+          openAuthModal();
+        }
+      } else if (CLOUD_CONFIG.isWebMode && cloudSession && cloudSession.access_token && cloudProjectsList.length > 0 && !activeCloudProjectId) {
+        await openCloudProjectDirect(cloudProjectsList[0].id);
+      } else if (CLOUD_CONFIG.isWebMode && !cloudSession) {
+        showProjectsDashboard();
+      }
+    }
+
+    function updateCloudHeaderUI() {
+      const accLbl = document.getElementById('accountPillLabel');
+      const shareDot = document.getElementById('shareCloudDot');
+      const viewerBadge = document.getElementById('viewerOnlyBadge');
+      const textarea = document.getElementById('latexCode');
+      const recompileBtn = document.getElementById('recompileBtn');
+      const isSigned = !!(cloudSession && cloudSession.username);
+      if (accLbl) accLbl.innerText = isSigned ? `@${cloudSession.username}` : 'Sign In';
+      if (shareDot) {
+        shareDot.className = activeCloudProjectId ? 'ls-dot ls-dot-success' : 'ls-dot ls-dot-muted';
+      }
+      const isViewer = !!activeCloudProjectId && activeCloudRole === 'viewer';
+      if (viewerBadge) viewerBadge.classList.toggle('hidden', !isViewer);
+      if (textarea) textarea.readOnly = isViewer;
+      if (recompileBtn && pureCloudMode) recompileBtn.disabled = isViewer;
+      document.querySelectorAll('.ls-tree-tool-btn').forEach((b) => {
+        if (isViewer) b.setAttribute('disabled', 'disabled');
+        else b.removeAttribute('disabled');
+      });
+    }
+
+    function openAuthModal() {
+      const signedOut = document.getElementById('authSignedOutView');
+      const signedIn = document.getElementById('authSignedInView');
+      const errEl = document.getElementById('authErrorMsg');
+      if (errEl) errEl.classList.add('hidden');
+      if (cloudSession && cloudSession.username) {
+        signedOut.classList.add('hidden');
+        signedIn.classList.remove('hidden');
+        document.getElementById('authSignedInUsername').innerText = `@${cloudSession.username}`;
+        document.getElementById('authAvatarBadge').innerText = (cloudSession.username[0] || 'U').toUpperCase();
+        openModalEl('authModal');
+      } else {
+        signedIn.classList.add('hidden');
+        signedOut.classList.remove('hidden');
+        setAuthMode(cloudAuthMode);
+        openModalEl('authModal', 'authUsernameInput');
+      }
+    }
+
+    function closeAuthModal() {
+      closeModalEl('authModal');
+    }
+
+    function setAuthMode(mode) {
+      cloudAuthMode = mode === 'signup' ? 'signup' : 'login';
+      const isSignup = cloudAuthMode === 'signup';
+      document.getElementById('authTabLogin').classList.toggle('is-active', !isSignup);
+      document.getElementById('authTabSignup').classList.toggle('is-active', isSignup);
+      document.getElementById('authTabLogin').setAttribute('aria-selected', String(!isSignup));
+      document.getElementById('authTabSignup').setAttribute('aria-selected', String(isSignup));
+      document.getElementById('submitAuthBtn').innerText = isSignup ? 'Create Account' : 'Sign In';
+      document.getElementById('authPasswordInput').setAttribute('autocomplete', isSignup ? 'new-password' : 'current-password');
+    }
+
+    async function submitAuthModal() {
+      const username = (document.getElementById('authUsernameInput').value || '').trim().toLowerCase();
+      const password = document.getElementById('authPasswordInput').value || '';
+      const errEl = document.getElementById('authErrorMsg');
+      const btn = document.getElementById('submitAuthBtn');
+      errEl.classList.add('hidden');
+      if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
+        errEl.innerText = 'Username must be 3-32 chars (a-z, 0-9, _, ., -).';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      if (password.length < 8) {
+        errEl.innerText = 'Password must be at least 8 characters.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      btn.disabled = true;
+      btn.innerText = 'Please wait...';
+      try {
+        let data;
+        if (!CLOUD_CONFIG.isWebMode && backendOnline) {
+          const r = await fetch(`${API_BASE}/api/cloud/session`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: cloudAuthMode, username, password }),
+          });
+          data = await r.json();
+          if (!r.ok) throw new Error(data.detail || 'Authentication failed');
+          cloudSession = {
+            access_token: data.access_token,
+            refresh_token: data.refresh_token || '',
+            username: data.username,
+            user_id: data.user_id,
+          };
+        } else {
+          data = await cloudFetch(`/auth/${cloudAuthMode}`, {
+            method: 'POST',
+            body: JSON.stringify({ username, password }),
+          });
+          cloudSession = {
+            access_token: data.access_token,
+            refresh_token: data.refresh_token || '',
+            username: data.user.username,
+            user_id: data.user.id,
+          };
+        }
+        persistCloudSessionLocal();
+        updateCloudHeaderUI();
+        closeAuthModal();
+        showToast('Signed In', `@${cloudSession.username}`, false);
+        await fetchCloudProjectsList();
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('cloud')) {
+          await openCloudProjectDirect(params.get('cloud'));
+        }
+      } catch (err) {
+        errEl.innerText = err.message || 'Authentication failed';
+        errEl.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.innerText = cloudAuthMode === 'signup' ? 'Create Account' : 'Sign In';
+      }
+    }
+
+    async function logoutCloud() {
+      disconnectRealtimeChannel();
+      cloudSession = null;
+      cloudProjectsList = [];
+      persistCloudSessionLocal();
+      if (!CLOUD_CONFIG.isWebMode && backendOnline) {
+        try { await fetch(`${API_BASE}/api/cloud/session`, { method: 'DELETE' }); } catch (e) {}
+      }
+      if (CLOUD_CONFIG.isWebMode) {
+        activeCloudProjectId = null;
+      }
+      updateCloudHeaderUI();
+      closeAuthModal();
+      renderProjectsDashboard(projectsList);
+      showToast('Signed Out', 'Local projects remain available offline.', false);
+    }
+
+    async function fetchCloudProjectsList() {
+      if (!cloudSession || !cloudSession.access_token) return;
+      try {
+        const data = await cloudFetch('/projects');
+        cloudProjectsList = data.projects || [];
+        renderProjectsDashboard(projectsList);
+      } catch (e) {
+        console.warn('Cloud project list warning:', e);
+      }
+    }
+
+    async function openShareModal() {
+      if (!cloudSession || !cloudSession.access_token) {
+        openAuthModal();
+        return;
+      }
+      document.getElementById('shareErrorMsg').classList.add('hidden');
+      document.getElementById('shareStatusMsg').innerText = '';
+      if (!activeCloudProjectId && !pureCloudMode && backendOnline) {
+        try {
+          const st = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/status`).then((r) => r.json());
+          if (st.cloud && st.cloud.project_id) {
+            activeCloudProjectId = st.cloud.project_id;
+            activeCloudRole = st.cloud.role || 'owner';
+          }
+        } catch (e) {}
+      }
+      const unlinked = document.getElementById('shareUnlinkedView');
+      const linked = document.getElementById('shareLinkedView');
+      if (activeCloudProjectId) {
+        unlinked.classList.add('hidden');
+        linked.classList.remove('hidden');
+        await refreshShareMembers();
+        const shareUrl = CLOUD_CONFIG.isWebMode
+          ? `${window.location.origin}/?cloud=${encodeURIComponent(activeCloudProjectId)}`
+          : `https://antigravity-latex-studio.vercel.app/?cloud=${encodeURIComponent(activeCloudProjectId)}`;
+        document.getElementById('shareLinkInput').value = shareUrl;
+        document.getElementById('shareInviteBox').classList.toggle('hidden', activeCloudRole !== 'owner');
+        document.getElementById('saveLocalCopyBtn').classList.toggle('hidden', !pureCloudMode || CLOUD_CONFIG.isWebMode || !backendOnline);
+        document.getElementById('shareSyncNowBtn').classList.toggle('hidden', pureCloudMode);
+        document.getElementById('shareStatusMsg').innerText = `Cloud Synced (rev #${activeCloudRevision || 1}) · Role: ${activeCloudRole}`;
+      } else {
+        linked.classList.add('hidden');
+        unlinked.classList.remove('hidden');
+      }
+      updateCloudHeaderUI();
+      openModalEl('shareModal');
+    }
+
+    function closeShareModal() {
+      closeModalEl('shareModal');
+    }
+
+    async function enableCloudShare() {
+      const errEl = document.getElementById('shareErrorMsg');
+      const btn = document.getElementById('enableCloudShareBtn');
+      errEl.classList.add('hidden');
+      btn.disabled = true;
+      btn.innerText = 'Enabling...';
+      try {
+        const res = await fetch(`${API_BASE}/api/cloud/projects/${encodeURIComponent(currentProjectId)}/link`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: document.getElementById('studioProjectTitle').innerText || currentProjectId }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Could not enable cloud sync');
+        activeCloudProjectId = data.cloud.project_id;
+        activeCloudRole = 'owner';
+        activeCloudRevision = data.cloud.last_revision || 1;
+        await connectRealtimeChannel(activeCloudProjectId);
+        await fetchCloudProjectsList();
+        await openShareModal();
+        showToast('Cloud Sync Enabled', 'You can now invite teammates by username.', false);
+      } catch (err) {
+        errEl.innerText = err.message || 'Cloud link failed';
+        errEl.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.innerText = 'Enable Cloud Sync & Share';
+      }
+    }
+
+    async function refreshShareMembers() {
+      if (!activeCloudProjectId) return;
+      try {
+        const data = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}`);
+        activeCloudRole = data.role || activeCloudRole;
+        activeCloudMembers = data.members || [];
+        activeCloudRevision = (data.project && data.project.cloud_revision) || activeCloudRevision;
+        renderShareMembersList();
+      } catch (e) {
+        document.getElementById('shareErrorMsg').innerText = e.message;
+        document.getElementById('shareErrorMsg').classList.remove('hidden');
+      }
+    }
+
+    function renderShareMembersList() {
+      const list = document.getElementById('shareMembersList');
+      if (!list) return;
+      list.innerHTML = activeCloudMembers.map((m) => {
+        const isOwnerRow = m.role === 'owner';
+        const controls = (activeCloudRole === 'owner' && !isOwnerRow)
+          ? `<select class="ls-input ls-select" style="width:94px; padding:4px 6px; font-size:11.5px;" aria-label="Change role for @${escapeHtml(m.username)}" data-uid="${escapeHtml(m.user_id)}" onchange="changeCollaboratorRole(this.dataset.uid, this.value)">
+               <option value="editor" ${m.role === 'editor' ? 'selected' : ''}>Editor</option>
+               <option value="viewer" ${m.role === 'viewer' ? 'selected' : ''}>Viewer</option>
+             </select>
+             <button class="ls-btn ls-btn-ghost ls-btn-sm" style="color:var(--danger-text);" data-uid="${escapeHtml(m.user_id)}" onclick="removeCollaborator(this.dataset.uid)" aria-label="Remove @${escapeHtml(m.username)}">&times;</button>`
+          : `<span class="ls-class-badge">${escapeHtml(m.role)}</span>`;
+        return `<div class="ls-collab-row"><div class="ls-collab-user"><span class="ls-presence-avatar">${escapeHtml((m.username[0] || 'U').toUpperCase())}</span><span>@${escapeHtml(m.username)}</span></div><div class="ls-collab-actions">${controls}</div></div>`;
+      }).join('');
+    }
+
+    async function inviteCollaborator() {
+      const input = document.getElementById('inviteUsernameInput');
+      const role = document.getElementById('inviteRoleSelect').value;
+      const errEl = document.getElementById('shareErrorMsg');
+      errEl.classList.add('hidden');
+      const username = (input.value || '').trim().toLowerCase();
+      if (!username) return;
+      try {
+        const data = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/members`, {
+          method: 'POST',
+          body: JSON.stringify({ username, role }),
+        });
+        activeCloudMembers = data.members || [];
+        renderShareMembersList();
+        input.value = '';
+        showToast('Collaborator Added', `@${username} (${role})`, false);
+      } catch (err) {
+        errEl.innerText = err.message;
+        errEl.classList.remove('hidden');
+      }
+    }
+
+    async function changeCollaboratorRole(userId, role) {
+      const errEl = document.getElementById('shareErrorMsg');
+      errEl.classList.add('hidden');
+      try {
+        const data = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/members/${encodeURIComponent(userId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ role }),
+        });
+        activeCloudMembers = data.members || [];
+        renderShareMembersList();
+        showToast('Role Updated', `Changed to ${role}`, false);
+      } catch (err) {
+        errEl.innerText = err.message;
+        errEl.classList.remove('hidden');
+      }
+    }
+
+    async function removeCollaborator(userId) {
+      const errEl = document.getElementById('shareErrorMsg');
+      errEl.classList.add('hidden');
+      try {
+        const data = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/members/${encodeURIComponent(userId)}`, {
+          method: 'DELETE',
+        });
+        activeCloudMembers = data.members || [];
+        renderShareMembersList();
+        showToast('Collaborator Removed', 'Access revoked immediately.', false);
+      } catch (err) {
+        errEl.innerText = err.message;
+        errEl.classList.remove('hidden');
+      }
+    }
+
+    function copyShareLink() {
+      const input = document.getElementById('shareLinkInput');
+      if (!input) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(input.value).then(() => showToast('Link Copied', 'Share with collaborators.', false));
+      } else {
+        input.select();
+        try { document.execCommand('copy'); } catch (e) {}
+        showToast('Link Copied', 'Share with collaborators.', false);
+      }
+    }
+
+    async function syncCurrentProjectNow() {
+      if (pureCloudMode || !activeCloudProjectId) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/cloud/projects/${encodeURIComponent(currentProjectId)}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        const data = await res.json();
+        if (res.status === 409) {
+          showConflictBanner(data.conflicts[0].path, `Cloud conflict on ${data.conflicts.map(c => c.path).join(', ')}`);
+          closeShareModal();
+          return;
+        }
+        if (res.ok) {
+          activeCloudRevision = data.cloud_revision || activeCloudRevision;
+          document.getElementById('shareStatusMsg').innerText = `Cloud Synced (rev #${activeCloudRevision})`;
+          await checkDiskSync();
+          showToast('Cloud Synced', `Pulled ${data.pulled.length}, Pushed ${data.pushed.length}`, false);
+        }
+      } catch (err) {
+        showToast('Sync Failed', err.message, false);
+      }
+    }
+
+    async function saveCloudProjectLocally() {
+      if (!activeCloudProjectId || CLOUD_CONFIG.isWebMode || !backendOnline) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/cloud/clone`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cloud_project_id: activeCloudProjectId }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Clone failed');
+        pureCloudMode = false;
+        closeShareModal();
+        await fetchProjectsList();
+        await switchProject(data.id, { forceReload: true });
+        showToast('Saved Local Copy', data.path, false);
+      } catch (err) {
+        showToast('Save Failed', err.message, false);
+      }
+    }
+
+    async function openCloudProjectDirect(cloudId) {
+      if (!cloudSession || !cloudSession.access_token) {
+        openAuthModal();
+        return;
+      }
+      try {
+        const data = await cloudFetch(`/projects/${encodeURIComponent(cloudId)}`);
+        pureCloudMode = true;
+        activeCloudProjectId = cloudId;
+        activeCloudRole = data.role || 'viewer';
+        activeCloudMembers = data.members || [];
+        activeCloudRevision = (data.project && data.project.cloud_revision) || 1;
+        currentProjectId = (data.project && data.project.title) || cloudId;
+        const textFiles = (data.files || []).filter((f) => f.kind === 'text');
+        projectFiles = textFiles.map((f) => f.path);
+        fileContents = {};
+        diskHashes = {};
+        for (const f of textFiles) {
+          fileContents[f.path] = f.content_text || '';
+          diskHashes[f.path] = f.sha256 || '';
+        }
+        activeFile = projectFiles.includes('main.tex') ? 'main.tex' : (projectFiles[0] || 'main.tex');
+        document.getElementById('studioProjectTitle').innerText = (data.project && data.project.title) || 'Cloud Project';
+        document.getElementById('currentFileNameBadge').innerText = activeFile;
+        document.getElementById('latexCode').value = fileContents[activeFile] || '';
+        currentPdfBase64 = data.pdf_base64 || '';
+        currentPdfHash = data.source_hash || '';
+        dirtyFiles = {};
+        updateDirtyUI();
+        updateLineNumbers();
+        updateCloudHeaderUI();
+        currentView = 'studio';
+        document.getElementById('projectsDashboardView').classList.add('hidden');
+        document.getElementById('studioView').classList.remove('hidden');
+        if (currentPdfBase64) await renderPdfFromBase64(currentPdfBase64, false);
+        else document.getElementById('pagesViewport').innerHTML = '<div class="ls-pdf-msg">No cached PDF yet. Click <strong>Recompile</strong> to build via Koyeb worker.</div>';
+        await connectRealtimeChannel(cloudId);
+        setSyncFooter(`Cloud Live (${activeCloudRole})`, false);
+      } catch (err) {
+        showToast('Cloud Open Failed', err.message, false);
+      }
+    }
+
+    async function ensureRealtimeLibs() {
+      if (!supabaseClient && CLOUD_CONFIG.supabaseUrl && CLOUD_CONFIG.supabaseKey) {
+        try {
+          const mod = await import('https://esm.sh/@supabase/supabase-js@2.49.1');
+          supabaseClient = mod.createClient(CLOUD_CONFIG.supabaseUrl, CLOUD_CONFIG.supabaseKey);
+        } catch (e) {
+          console.warn('Supabase JS load skipped:', e);
+        }
+      }
+      if (!yjsModule) {
+        try {
+          yjsModule = await import('https://esm.sh/yjs@13.6.20');
+        } catch (e) {
+          console.warn('Yjs load skipped (falling back to snapshot sync):', e);
+        }
+      }
+    }
+
+    function uint8ToB64(u8) {
+      let bin = '';
+      for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+      return btoa(bin);
+    }
+
+    function b64ToUint8(b64) {
+      const bin = atob(b64);
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      return u8;
+    }
+
+    function disconnectRealtimeChannel() {
+      if (activeCloudChannel && supabaseClient) {
+        try { supabaseClient.removeChannel(activeCloudChannel); } catch (e) {}
+      }
+      activeCloudChannel = null;
+      activeYDoc = null;
+      const strip = document.getElementById('presenceStrip');
+      if (strip) { strip.innerHTML = ''; strip.classList.add('hidden'); }
+    }
+
+    async function connectRealtimeChannel(projectId) {
+      disconnectRealtimeChannel();
+      if (!cloudSession || !cloudSession.access_token) return;
+      await ensureRealtimeLibs();
+      if (!supabaseClient) return;
+      try {
+        await supabaseClient.realtime.setAuth(cloudSession.access_token);
+        if (yjsModule) {
+          activeYDoc = new yjsModule.Doc();
+          const filesMap = activeYDoc.getMap('files');
+          for (const fname of projectFiles) {
+            const yText = new yjsModule.YText();
+            yText.insert(0, fileContents[fname] || '');
+            filesMap.set(fname, yText);
+          }
+          activeYDoc.on('update', (update, origin) => {
+            if (origin === 'remote' || activeCloudRole === 'viewer' || !activeCloudChannel) return;
+            yjsPendingUpdates.push(update);
+            if (yjsBroadcastTimer) clearTimeout(yjsBroadcastTimer);
+            yjsBroadcastTimer = setTimeout(() => {
+              if (!yjsPendingUpdates.length || !activeCloudChannel) return;
+              const merged = yjsModule.mergeUpdates(yjsPendingUpdates);
+              yjsPendingUpdates = [];
+              activeCloudChannel.send({
+                type: 'broadcast',
+                event: 'yjs-update',
+                payload: { senderId: cloudSession.user_id, update: uint8ToB64(merged) },
+              });
+            }, 120);
+          });
+        }
+
+        const ch = supabaseClient.channel(`collab:proj:${projectId}`, { config: { private: true, presence: { key: cloudSession.username } } });
+        ch.on('broadcast', { event: 'yjs-update' }, ({ payload }) => {
+          if (!payload || !payload.update || !activeYDoc || !yjsModule) return;
+          if (payload.senderId === cloudSession.user_id) return;
+          try {
+            applyingRemoteYjs = true;
+            yjsModule.applyUpdate(activeYDoc, b64ToUint8(payload.update), 'remote');
+            const yText = activeYDoc.getMap('files').get(activeFile);
+            if (yText) {
+              const nextVal = yText.toString();
+              const ta = document.getElementById('latexCode');
+              if (ta && ta.value !== nextVal) {
+                const start = ta.selectionStart;
+                const end = ta.selectionEnd;
+                ta.value = nextVal;
+                fileContents[activeFile] = nextVal;
+                try { ta.setSelectionRange(start, end); } catch (e) {}
+                updateLineNumbers();
+              }
+            }
+          } finally {
+            applyingRemoteYjs = false;
+          }
+        });
+        ch.on('presence', { event: 'sync' }, () => {
+          const state = ch.presenceState();
+          const users = [];
+          Object.keys(state).forEach((k) => {
+            const arr = state[k] || [];
+            if (arr.length) users.push(arr[0]);
+          });
+          const strip = document.getElementById('presenceStrip');
+          if (!strip) return;
+          if (users.length <= 1) {
+            strip.classList.add('hidden');
+            return;
+          }
+          strip.classList.remove('hidden');
+          strip.innerHTML = users.slice(0, 3).map((u) => {
+            const nm = u.username || 'u';
+            return `<span class="ls-presence-avatar" title="@${escapeHtml(nm)} (${escapeHtml(u.role || 'member')})">${escapeHtml(nm[0].toUpperCase())}</span>`;
+          }).join('');
+        });
+        ch.subscribe(async (status) => {
+          if (status === 'SUBSCRIBED') {
+            await ch.track({ username: cloudSession.username, role: activeCloudRole, activeFile });
+          }
+        });
+        activeCloudChannel = ch;
+      } catch (e) {
+        console.warn('Realtime channel warning:', e);
+      }
+    }
+
+    function pushLocalTextToYjs(filename, nextText) {
+      if (!activeYDoc || !yjsModule) return;
+      const filesMap = activeYDoc.getMap('files');
+      let yText = filesMap.get(filename);
+      if (!yText) {
+        yText = new yjsModule.YText();
+        filesMap.set(filename, yText);
+      }
+      const prev = yText.toString();
+      if (prev === nextText) return;
+      activeYDoc.transact(() => {
+        yText.delete(0, prev.length);
+        yText.insert(0, nextText);
+      }, 'local');
+    }
+
+    function scheduleCloudSnapshotSave() {
+      if (!activeCloudProjectId || activeCloudRole === 'viewer') return;
+      if (yjsSnapshotTimer) clearTimeout(yjsSnapshotTimer);
+      yjsSnapshotTimer = setTimeout(async () => {
+        try {
+          const res = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/files/snapshot`, {
+            method: 'POST',
+            body: JSON.stringify({
+              files: [{ path: activeFile, content_text: fileContents[activeFile] || '' }],
+            }),
+          });
+          activeCloudRevision = res.cloud_revision || activeCloudRevision;
+          dirtyFiles[activeFile] = false;
+          updateDirtyUI();
+          setSyncFooter(`Cloud Saved (rev #${activeCloudRevision})`, false);
+        } catch (e) {
+          console.warn('Cloud snapshot save warning:', e);
+        }
+      }, 1200);
+    }
+
+    window.addEventListener('DOMContentLoaded', async () => {
+      await init();
+      await initCloudSession();
+    });
   </script>
 </body>
 </html>
@@ -5729,6 +6872,13 @@ __PDF_JS_CORE__
 
     rendered_html = html_template.replace("__PROJECTS_ROOT_LABEL__", runtime_root_label)
     rendered_html = rendered_html.replace("__API_BASE__", safe_js_json(api_base_url))
+    cloud_cfg = {
+        "supabaseUrl": "https://vfbjagcjbtplpnvwzzav.supabase.co",
+        "supabaseKey": "sb_publishable_af12PJQI1fqqMl5FpWFA4w_mc8MTBFJ",
+        "apiBase": "/api/cloud" if api_base_url == "__WEB__" else "https://vfbjagcjbtplpnvwzzav.supabase.co/functions/v1/collab-api",
+        "isWebMode": api_base_url == "__WEB__",
+    }
+    rendered_html = rendered_html.replace("__CLOUD_CONFIG__", safe_js_json(cloud_cfg))
     rendered_html = rendered_html.replace("__CURRENT_PROJ_ID__", safe_js_json(project_id))
     rendered_html = rendered_html.replace("__PROJECTS_LIST__", safe_js_json(projects))
     rendered_html = rendered_html.replace("__PDF_BASE64__", safe_js_json(pdf_base64))
@@ -5796,13 +6946,26 @@ def build(project_id: str = None, output_path: Path = None, workspace_dir: Path 
             print(f"Registered Antigravity artifact metadata at {meta_path}")
 
 
+def build_web(output_path: Path):
+    """Builds standalone Vercel web studio HTML (zero local paths, zero secrets)."""
+    rendered_html, _, _, _ = render_studio_html(project_id="web_studio", api_base_url="__WEB__")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write(rendered_html)
+    print(f"Built Vercel web HTML successfully to {output_path} ({len(rendered_html)} bytes)")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--project", "-p", default=None)
     parser.add_argument("--output", "-o", default=None)
     parser.add_argument("--workspace", "-w", default=None)
+    parser.add_argument("--web", action="store_true", help="Build standalone Vercel web bundle")
     args = parser.parse_args()
 
     out_p = Path(args.output) if args.output else None
     ws_p = Path(args.workspace) if args.workspace else None
-    build(project_id=args.project, output_path=out_p, workspace_dir=ws_p)
+    if args.web:
+        build_web(out_p or (SCRIPTS_DIR.parents[2] / "public" / "index.html"))
+    else:
+        build(project_id=args.project, output_path=out_p, workspace_dir=ws_p)
