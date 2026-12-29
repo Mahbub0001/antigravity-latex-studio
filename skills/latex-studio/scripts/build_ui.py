@@ -3798,7 +3798,7 @@ __PDF_JS_CORE__
       document.getElementById('projectsDashboardView').classList.add('hidden');
       document.getElementById('studioView').classList.remove('hidden');
 
-      if (projId && projId.toLowerCase() !== String(currentProjectId).toLowerCase()) {
+      if (projId && (pureCloudMode || projId.toLowerCase() !== String(currentProjectId).toLowerCase())) {
         await switchProject(projId, { forceReload: true });
       } else {
         updateStudioProjectHeader();
@@ -6239,6 +6239,21 @@ __PDF_JS_CORE__
         const data = await res.json();
 
         currentProjectId = data.id || reqProjId;
+        // Switching to a local workspace project ALWAYS exits pure-cloud mode
+        // so Recompile uses the blazing-fast local Tectonic server!
+        pureCloudMode = false;
+        disconnectRealtimeChannel();
+        if (data.cloud && data.cloud.project_id) {
+          activeCloudProjectId = data.cloud.project_id;
+          activeCloudRole = data.cloud.role || 'owner';
+          activeCloudRevision = data.cloud.last_revision || 1;
+        } else {
+          activeCloudProjectId = null;
+          activeCloudRole = 'owner';
+          activeCloudMembers = [];
+          activeCloudRevision = 0;
+        }
+        updateCloudHeaderUI();
         projectFiles = data.files || ['main.tex', 'references.bib'];
         fileContents = data.file_contents || {
           "main.tex": data.code || '',
@@ -6279,7 +6294,10 @@ __PDF_JS_CORE__
 
         setBackendConnectionState(true);
         setStatusBadge('', 'Ready', false);
-        setSyncFooter("Disk-Sync Active", false);
+        setSyncFooter(activeCloudProjectId ? `Local + Cloud Live (${activeCloudRole})` : "Disk-Sync Active", false);
+        if (activeCloudProjectId && cloudSession && cloudSession.access_token) {
+          connectRealtimeChannel(activeCloudProjectId);
+        }
       } catch (err) {
         console.warn("Could not fetch live project:", err);
         setBackendConnectionState(false);
@@ -7100,6 +7118,9 @@ __PDF_JS_CORE__
         activeCloudMembers = data.members || [];
         activeCloudRevision = (data.project && data.project.cloud_revision) || 1;
         currentProjectId = (data.project && data.project.title) || cloudId;
+        closeAssetPreview();
+        dismissErrorDrawer();
+        clearEditorHighlight();
         const textFiles = (data.files || []).filter((f) => f.kind === 'text');
         projectFiles = textFiles.map((f) => f.path);
         projectTree = buildTreeFromCloudFiles(data.files || []);
@@ -7124,7 +7145,12 @@ __PDF_JS_CORE__
         document.getElementById('projectsDashboardView').classList.add('hidden');
         document.getElementById('studioView').classList.remove('hidden');
         if (currentPdfBase64) await renderPdfFromBase64(currentPdfBase64, false);
-        else document.getElementById('pagesViewport').innerHTML = '<div class="ls-pdf-msg">No cached PDF yet. Click <strong>Recompile</strong> to build via cloud compile worker.</div>';
+        else {
+          const localFastBtn = (!CLOUD_CONFIG.isWebMode && backendOnline)
+            ? `<div style="margin-top:12px;"><button onclick="saveCloudProjectLocally()" class="ls-btn ls-btn-primary ls-btn-sm">Save &amp; Compile Locally (Fast)</button></div>`
+            : '';
+          document.getElementById('pagesViewport').innerHTML = `<div class="ls-pdf-msg">No cached PDF yet. Click <strong>Recompile</strong> to build via cloud compile worker.${localFastBtn}</div>`;
+        }
         await connectRealtimeChannel(cloudId);
         setSyncFooter(`Cloud Live (${activeCloudRole})`, false);
       } catch (err) {
