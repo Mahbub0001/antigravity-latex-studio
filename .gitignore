@@ -10,3 +10,5 @@ projects/
 runtime_state.json
 latex_studio.html
 temp_*
+.superpowers/
+.pytest_cache/
