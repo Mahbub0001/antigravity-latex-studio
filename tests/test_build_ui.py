@@ -21,9 +21,15 @@ def test_web_build_and_vercel_config(tmp_path):
     assert out_html.exists()
     html = out_html.read_text(encoding="utf-8")
 
-    # Zero secret leaks
+    # Zero secret leaks & zero local project/path leaks in public web build
     assert "SERVICE_ROLE" not in html
     assert "sb_secret_" not in html
+    assert "let projectsList = [];" in html
+    assert "bangla_trimodal_sentiment" not in html
+    assert "banglasentemo55k" not in html
+    assert "edtech_undergraduate_catalogue" not in html
+    assert "C:\\\\Users" not in html
+    assert "E:\\\\" not in html
 
     # Cloud config & accessible modals
     assert "vfbjagcjbtplpnvwzzav.supabase.co" in html

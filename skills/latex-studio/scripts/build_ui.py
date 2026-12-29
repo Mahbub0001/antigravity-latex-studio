@@ -23,66 +23,81 @@ def get_downloads_dir() -> Path:
     return runtime_utils.get_downloads_folders()[0]
 
 
-def render_studio_html(project_id: str = None, workspace_dir: Path = None, api_base_url: str = None):
+def render_studio_html(project_id: str = None, workspace_dir: Path = None, api_base_url: str = None, web_mode: bool = False):
     ws = workspace_dir or Path.cwd()
-    runtime_utils.register_workspace_dir(ws)
-
-    # Detect all available projects across workspace and plugin roots cleanly
-    projects = runtime_utils.collect_projects_metadata(extra_dir=ws)
-
-    # Determine target project (explicit ID case-insensitively > most recently updated)
-    if not project_id:
-        project_id = projects[0]["id"] if projects else "default_project"
-
-    p_dir = runtime_utils.find_project_dir(project_id, extra_dir=ws)
-    if p_dir:
-        project_id = p_dir.name
+    if web_mode:
+        # Public web bundle MUST contain zero local projects, files, PDFs, or filesystem paths
+        projects = []
+        project_id = ""
+        p_dir = Path(".")
+        runtime_root_label = "Cloud Account"
+        file_names = []
+        file_contents = {}
+        file_hashes = {}
+        pdf_base64 = ""
+        pdf_hash = ""
+        project_tree = []
+        project_tree_hash = ""
+        api_base_url = "__WEB__"
     else:
-        p_dir = runtime_utils.get_default_creation_root(extra_dir=ws, create=False) / project_id
+        runtime_utils.register_workspace_dir(ws)
 
-    if not api_base_url:
-        api_base_url = runtime_utils.get_preferred_api_url()
+        # Detect all available projects across workspace and plugin roots cleanly
+        projects = runtime_utils.collect_projects_metadata(extra_dir=ws)
 
-    root_labels = []
-    for p in projects:
-        wl = p.get("workspace", "")
-        if wl and wl not in root_labels:
-            root_labels.append(wl)
-    runtime_root_label = html_lib.escape(", ".join(root_labels[:3]) if root_labels else str(ws))
+        # Determine target project (explicit ID case-insensitively > most recently updated)
+        if not project_id:
+            project_id = projects[0]["id"] if projects else "default_project"
 
-    # Load all editable project text files + SHA-256 hashes for disk-sync / conflict protection
-    file_names = runtime_utils.list_project_text_files(p_dir)
-    file_contents = {}
-    file_hashes = {}
-    for rel in file_names:
-        fp = p_dir / rel
-        if fp.exists() and fp.is_file():
-            try:
-                with open(fp, "r", encoding="utf-8", errors="ignore") as f:
-                    file_contents[rel] = f.read()
-                file_hashes[rel] = runtime_utils.compute_file_sha256(fp)
-            except Exception:
+        p_dir = runtime_utils.find_project_dir(project_id, extra_dir=ws)
+        if p_dir:
+            project_id = p_dir.name
+        else:
+            p_dir = runtime_utils.get_default_creation_root(extra_dir=ws, create=False) / project_id
+
+        if not api_base_url:
+            api_base_url = runtime_utils.get_preferred_api_url()
+
+        root_labels = []
+        for p in projects:
+            wl = p.get("workspace", "")
+            if wl and wl not in root_labels:
+                root_labels.append(wl)
+        runtime_root_label = html_lib.escape(", ".join(root_labels[:3]) if root_labels else str(ws))
+
+        # Load all editable project text files + SHA-256 hashes for disk-sync / conflict protection
+        file_names = runtime_utils.list_project_text_files(p_dir)
+        file_contents = {}
+        file_hashes = {}
+        for rel in file_names:
+            fp = p_dir / rel
+            if fp.exists() and fp.is_file():
+                try:
+                    with open(fp, "r", encoding="utf-8", errors="ignore") as f:
+                        file_contents[rel] = f.read()
+                    file_hashes[rel] = runtime_utils.compute_file_sha256(fp)
+                except Exception:
+                    file_contents[rel] = ""
+                    file_hashes[rel] = ""
+            else:
                 file_contents[rel] = ""
                 file_hashes[rel] = ""
-        else:
-            file_contents[rel] = ""
-            file_hashes[rel] = ""
 
-    pdf_path = p_dir / "main.pdf"
-    pdf_base64 = ""
-    pdf_hash = ""
-    if pdf_path.exists():
-        try:
-            with open(pdf_path, "rb") as f:
-                pdf_bytes = f.read()
-            pdf_base64 = base64.b64encode(pdf_bytes).decode("utf-8")
-            pdf_hash = runtime_utils.compute_file_sha256(pdf_path)
-        except Exception:
-            pdf_base64 = ""
-            pdf_hash = ""
+        pdf_path = p_dir / "main.pdf"
+        pdf_base64 = ""
+        pdf_hash = ""
+        if pdf_path.exists():
+            try:
+                with open(pdf_path, "rb") as f:
+                    pdf_bytes = f.read()
+                pdf_base64 = base64.b64encode(pdf_bytes).decode("utf-8")
+                pdf_hash = runtime_utils.compute_file_sha256(pdf_path)
+            except Exception:
+                pdf_base64 = ""
+                pdf_hash = ""
 
-    project_tree = runtime_utils.list_project_tree(p_dir)
-    project_tree_hash = runtime_utils.compute_tree_signature(project_tree)
+        project_tree = runtime_utils.list_project_tree(p_dir)
+        project_tree_hash = runtime_utils.compute_tree_signature(project_tree)
 
     # Read PDF.js static assets for 100% self-contained inlining
     static_dir = Path(__file__).resolve().parent / "static"
@@ -3543,9 +3558,17 @@ __PDF_JS_CORE__
         renderPdfFromBase64(currentPdfBase64, false);
       }
 
-      // 2. Resolve live backend API URL & start self-healing heartbeat + disk-sync loop
-      const resolvedUrl = await resolveApiBase();
-      startHeartbeatLoop();
+      // 2. Resolve live backend API URL & start self-healing heartbeat + disk-sync loop (local mode only)
+      const resolvedUrl = CLOUD_CONFIG.isWebMode ? null : await resolveApiBase();
+      if (!CLOUD_CONFIG.isWebMode) {
+        startHeartbeatLoop();
+      } else {
+        setBackendConnectionState(false);
+        const lbl = document.getElementById('dashBackendLabel');
+        const dot = document.getElementById('dashBackendDot');
+        if (dot) dot.className = 'ls-dot ls-dot-success';
+        if (lbl) lbl.innerText = 'Cloud Mode Active';
+      }
 
       // 3. Inspect URL query params
       const urlParams = new URLSearchParams(window.location.search);
@@ -3558,7 +3581,9 @@ __PDF_JS_CORE__
       }
 
       // 5. Determine initial view & always sync stale embedded buffers against disk when online
-      if (urlView === 'projects' || urlView === 'dashboard') {
+      if (CLOUD_CONFIG.isWebMode) {
+        showProjectsDashboard();
+      } else if (urlView === 'projects' || urlView === 'dashboard') {
         showProjectsDashboard();
       } else if (urlProject) {
         if (resolvedUrl) {
@@ -3581,7 +3606,11 @@ __PDF_JS_CORE__
           currentProjectId = targetProj;
           updateStudioProjectHeader();
         }
-        switchToStudioView(currentProjectId);
+        if (projectsList.length > 0 || currentPdfBase64 || fileContents['main.tex']) {
+          switchToStudioView(currentProjectId);
+        } else {
+          showProjectsDashboard();
+        }
       }
 
       // Sync immediately whenever user returns to this tab/sidecar panel
@@ -3720,6 +3749,10 @@ __PDF_JS_CORE__
     }
 
     async function fetchProjectsList() {
+      if (CLOUD_CONFIG.isWebMode) {
+        await fetchCloudProjectsList();
+        return;
+      }
       try {
         const res = await fetch(`${API_BASE}/api/projects`, { cache: 'no-store' });
         if (res.ok) {
@@ -4849,7 +4882,7 @@ __PDF_JS_CORE__
       }
     }
 
-    function openAssetPreview(relPath, kind, size) {
+    async function openAssetPreview(relPath, kind, size) {
       activeAssetPath = relPath;
       const panel = document.getElementById('assetPreviewPanel');
       const pathEl = document.getElementById('assetPreviewPath');
@@ -4860,6 +4893,27 @@ __PDF_JS_CORE__
       pathEl.textContent = relPath;
       infoEl.textContent = `${kind.toUpperCase()} • ${formatFileSize(size)}`;
       panel.classList.remove('hidden');
+
+      if (pureCloudMode && activeCloudProjectId) {
+        stage.innerHTML = '<div style="font-size:12px; color:var(--text-muted);">Loading cloud asset...</div>';
+        try {
+          const d = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/assets?path=${encodeURIComponent(relPath)}&format=base64`);
+          const dataUrl = `data:${d.mime || 'application/octet-stream'};base64,${d.data_base64 || ''}`;
+          if (kind === 'image') {
+            stage.innerHTML = '';
+            const img = document.createElement('img');
+            img.alt = relPath;
+            img.onload = () => { infoEl.textContent = `${img.naturalWidth} × ${img.naturalHeight} px • ${formatFileSize(size)}`; };
+            img.src = dataUrl;
+            stage.appendChild(img);
+          } else {
+            stage.innerHTML = `<iframe src="${dataUrl}" title="${escapeHtml(relPath)}" style="width:100%; height:100%; border:none; border-radius:6px; background:#fff;"></iframe>`;
+          }
+        } catch (err) {
+          stage.innerHTML = `<div style="font-size:12px; color:var(--danger-text);">Could not load cloud asset: ${escapeHtml(err.message)}</div>`;
+        }
+        return;
+      }
 
       if (!backendOnline) {
         stage.innerHTML = '<div style="font-size:12px; color:var(--text-muted);">Start backend server to preview local figure files.</div>';
@@ -4902,6 +4956,14 @@ __PDF_JS_CORE__
     }
 
     async function refreshProjectTree() {
+      if (pureCloudMode && activeCloudProjectId) {
+        try {
+          const data = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}`);
+          projectTree = buildTreeFromCloudFiles(data.files || []);
+          renderFileTree();
+        } catch (err) {}
+        return;
+      }
       if (!backendOnline || !currentProjectId) return;
       try {
         const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/tree`, { cache: 'no-store' });
@@ -6242,6 +6304,52 @@ __PDF_JS_CORE__
       btn.disabled = true;
       btn.innerText = "Creating...";
       try {
+        if (CLOUD_CONFIG.isWebMode) {
+          if (!cloudSession || !cloudSession.access_token) {
+            closeNewProjectModal();
+            openAuthModal();
+            return;
+          }
+          const safeTitle = name.replace(/[\\\\{}]/g, '');
+          const starterTex = template === 'ieee'
+            ? [
+                '\\\\documentclass[10pt,journal,compsoc]{IEEEtran}',
+                '\\\\usepackage{amsmath,amssymb,graphicx}',
+                `\\\\title{${safeTitle}}`,
+                `\\\\author{${cloudSession.username}}`,
+                '\\\\begin{document}',
+                '\\\\maketitle',
+                '\\\\section{Introduction}',
+                'Start writing...',
+                '\\\\end{document}',
+                '',
+              ].join('\\n')
+            : [
+                '\\\\documentclass[11pt]{article}',
+                '\\\\usepackage{amsmath,amssymb,graphicx}',
+                `\\\\title{${safeTitle}}`,
+                `\\\\author{${cloudSession.username}}`,
+                '\\\\begin{document}',
+                '\\\\maketitle',
+                'Start writing...',
+                '\\\\end{document}',
+                '',
+              ].join('\\n');
+          const created = await cloudFetch('/projects', {
+            method: 'POST',
+            body: JSON.stringify({
+              title: name,
+              slug: name.toLowerCase().replace(/[^a-z0-9_]+/g, '_'),
+              doc_class: template === 'ieee' ? 'IEEEtran' : 'article',
+              files: [{ path: 'main.tex', kind: 'text', content_text: starterTex }],
+            }),
+          });
+          await fetchCloudProjectsList();
+          closeNewProjectModal();
+          await openCloudProjectDirect(created.project.id);
+          showToast("New Cloud Project Created!", name, false);
+          return;
+        }
         const res = await fetch(`${API_BASE}/api/projects/new`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -6546,11 +6654,19 @@ __PDF_JS_CORE__
       }
       if (CLOUD_CONFIG.isWebMode) {
         activeCloudProjectId = null;
+        projectsList = [];
+        projectFiles = [];
+        fileContents = {};
+        projectTree = [];
+        currentPdfBase64 = '';
+        currentPdfHash = '';
+        currentProjectId = '';
+        showProjectsDashboard();
       }
       updateCloudHeaderUI();
       closeAuthModal();
       renderProjectsDashboard(projectsList);
-      showToast('Signed Out', 'Local projects remain available offline.', false);
+      showToast('Signed Out', CLOUD_CONFIG.isWebMode ? 'Sign in to access your cloud projects.' : 'Local projects remain available offline.', false);
     }
 
     async function fetchCloudProjectsList() {
@@ -6606,6 +6722,102 @@ __PDF_JS_CORE__
       closeModalEl('shareModal');
     }
 
+    function collectBinaryPathsFromTree(nodes) {
+      const out = [];
+      const walk = (arr) => {
+        (arr || []).forEach((n) => {
+          if (n.type === 'dir' && n.children) walk(n.children);
+          else if (n.type === 'file' && !n.editable) out.push(n.path);
+        });
+      };
+      walk(nodes);
+      return out;
+    }
+
+    function buildTreeFromCloudFiles(cloudFiles) {
+      const root = [];
+      const ensureDir = (arr, name, fullPath) => {
+        let existing = arr.find((x) => x.type === 'dir' && x.name === name);
+        if (!existing) {
+          existing = { name, path: fullPath, type: 'dir', kind: 'folder', size: 0, mtime: 0, children: [] };
+          arr.push(existing);
+        }
+        return existing;
+      };
+      const classify = (p) => {
+        const ext = (p.slice(p.lastIndexOf('.')) || '').toLowerCase();
+        if (ext === '.tex') return 'tex';
+        if (ext === '.bib') return 'bib';
+        if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp'].includes(ext)) return 'image';
+        if (ext === '.pdf') return 'pdf';
+        if (['.csv', '.tsv', '.json', '.yaml', '.yml', '.xml', '.dat'].includes(ext)) return 'data';
+        if (['.ttf', '.otf', '.woff', '.woff2'].includes(ext)) return 'font';
+        return 'text';
+      };
+      (cloudFiles || []).forEach((f) => {
+        const parts = String(f.path || '').split('/').filter(Boolean);
+        if (!parts.length) return;
+        let cur = root;
+        for (let i = 0; i < parts.length - 1; i++) {
+          const full = parts.slice(0, i + 1).join('/');
+          cur = ensureDir(cur, parts[i], full).children;
+        }
+        const name = parts[parts.length - 1];
+        cur.push({
+          name,
+          path: f.path,
+          type: 'file',
+          kind: classify(f.path),
+          size: f.size_bytes || 0,
+          mtime: 0,
+          editable: f.kind === 'text',
+        });
+      });
+      const sortNodes = (arr) => {
+        arr.sort((a, b) => {
+          if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+          return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+        });
+        arr.forEach((n) => { if (n.children) sortNodes(n.children); });
+      };
+      sortNodes(root);
+      return root;
+    }
+
+    async function arrayBufferToBase64Async(buf) {
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      return btoa(bin);
+    }
+
+    async function uploadLocalBinariesToCloud(cloudId, btn) {
+      if (!backendOnline || !currentProjectId) return 0;
+      const binPaths = collectBinaryPathsFromTree(projectTree);
+      if (!binPaths.length) return 0;
+      let uploaded = 0;
+      for (let i = 0; i < binPaths.length; i++) {
+        const rel = binPaths[i];
+        if (btn) btn.innerText = `Syncing assets (${i + 1}/${binPaths.length})...`;
+        try {
+          const r = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/assets?path=${encodeURIComponent(rel)}`);
+          if (!r.ok) continue;
+          const b64 = await arrayBufferToBase64Async(await r.arrayBuffer());
+          await cloudFetch(`/projects/${encodeURIComponent(cloudId)}/files/upload`, {
+            method: 'POST',
+            body: JSON.stringify({ files: [{ path: rel, data_base64: b64 }] }),
+          });
+          uploaded++;
+        } catch (e) {
+          console.warn('Asset upload skipped:', rel, e);
+        }
+      }
+      return uploaded;
+    }
+
     async function enableCloudShare() {
       const errEl = document.getElementById('shareErrorMsg');
       const btn = document.getElementById('enableCloudShareBtn');
@@ -6652,6 +6864,25 @@ __PDF_JS_CORE__
           activeCloudProjectId = created.project.id;
           activeCloudRole = 'owner';
           activeCloudRevision = created.project.cloud_revision || 1;
+          // Upload all local figures/PDFs/binary assets so remote compile has every includegraphics file!
+          await uploadLocalBinariesToCloud(activeCloudProjectId, btn);
+          // Also push compiled PDF cache so collaborators see the PDF immediately!
+          if (currentPdfBase64) {
+            try {
+              const info = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/manifest`);
+              if (info.source_hash) {
+                await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/cache-pdf`, {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    source_hash: info.source_hash,
+                    pdf_base64: currentPdfBase64,
+                    page_count: currentPdfDoc ? currentPdfDoc.numPages : 1,
+                    compile_time: 0,
+                  }),
+                });
+              }
+            } catch (e) {}
+          }
         }
         await connectRealtimeChannel(activeCloudProjectId);
         await fetchCloudProjectsList();
@@ -6823,6 +7054,7 @@ __PDF_JS_CORE__
         currentProjectId = (data.project && data.project.title) || cloudId;
         const textFiles = (data.files || []).filter((f) => f.kind === 'text');
         projectFiles = textFiles.map((f) => f.path);
+        projectTree = buildTreeFromCloudFiles(data.files || []);
         fileContents = {};
         diskHashes = {};
         for (const f of textFiles) {
@@ -6838,12 +7070,13 @@ __PDF_JS_CORE__
         dirtyFiles = {};
         updateDirtyUI();
         updateLineNumbers();
+        renderFileTree();
         updateCloudHeaderUI();
         currentView = 'studio';
         document.getElementById('projectsDashboardView').classList.add('hidden');
         document.getElementById('studioView').classList.remove('hidden');
         if (currentPdfBase64) await renderPdfFromBase64(currentPdfBase64, false);
-        else document.getElementById('pagesViewport').innerHTML = '<div class="ls-pdf-msg">No cached PDF yet. Click <strong>Recompile</strong> to build via Koyeb worker.</div>';
+        else document.getElementById('pagesViewport').innerHTML = '<div class="ls-pdf-msg">No cached PDF yet. Click <strong>Recompile</strong> to build via cloud compile worker.</div>';
         await connectRealtimeChannel(cloudId);
         setSyncFooter(`Cloud Live (${activeCloudRole})`, false);
       } catch (err) {
@@ -7101,8 +7334,8 @@ def build(project_id: str = None, output_path: Path = None, workspace_dir: Path 
 
 
 def build_web(output_path: Path):
-    """Builds standalone Vercel web studio HTML (zero local paths, zero secrets)."""
-    rendered_html, _, _, _ = render_studio_html(project_id="web_studio", api_base_url="__WEB__")
+    """Builds standalone Vercel web studio HTML (zero local projects, zero local paths, zero secrets)."""
+    rendered_html, _, _, _ = render_studio_html(project_id="", api_base_url="__WEB__", web_mode=True)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:
         f.write(rendered_html)

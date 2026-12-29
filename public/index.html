@@ -2495,7 +2495,7 @@
                 <span id="dashProjectCountBadge" class="ls-count-badge">0</span>
               </h1>
               <p class="ls-dash-subtitle">
-                Discovered workspaces: <code id="dashProjectsRootLabel" class="ls-dash-root-code">latex_studio(own), Sarcasm, latex-studio</code>
+                Discovered workspaces: <code id="dashProjectsRootLabel" class="ls-dash-root-code">Cloud Account</code>
               </p>
             </div>
 
@@ -3087,19 +3087,19 @@
     let highlightTimer = null;
     let lastFocusedBeforeModal = null;
 
-    let currentProjectId = "web_studio";
-    let projectsList = [{"id": "bangla_trimodal_sentiment", "name": "Tri-Modal Bengali Sentiment and Emotion Analysis: Overcoming Modality Gating Collapse and Encoder Freezing via Adaptive Fusion", "slug": "bangla_trimodal_sentiment", "workspace": "latex_studio(own)", "path": "E:\\github-projects\\latex_studio(own)\\projects\\bangla_trimodal_sentiment", "has_pdf": true, "page_count": 7, "doc_class": "article", "updated_at": 1798478195.0088892, "updated_at_str": "Dec 28, 2026 11:16 PM", "preview": ""}, {"id": "trimodal_sentiment_emotion_ovl", "name": "trimodal_sentiment_emotion_ovl", "slug": "trimodal_sentiment_emotion_ovl", "workspace": "latex_studio(own)", "path": "E:\\github-projects\\latex_studio(own)\\projects\\trimodal_sentiment_emotion_ovl", "has_pdf": true, "page_count": 17, "doc_class": "article", "updated_at": 1798356341.216725, "updated_at_str": "Dec 27, 2026 01:25 PM", "preview": "\\documentclass[12pt,a4paper]{article}\n\n\\usepackage[utf8]{inputenc}\n\\usepackage[T1]{fontenc}\n\\usepackage{lmodern}\n\\usepackage[margin=1in]{geometry}\n\\usepackage{amsmath,amssymb}\n\\usepackage{graphicx}\n\\u"}, {"id": "quantum_computing_survey", "name": "Quantum Computing Survey", "slug": "quantum_computing_survey", "workspace": "latex_studio(own)", "path": "E:\\github-projects\\latex_studio(own)\\projects\\quantum_computing_survey", "has_pdf": true, "page_count": 1, "doc_class": "IEEEtran", "updated_at": 1798351592.891072, "updated_at_str": "Dec 27, 2026 12:06 PM", "preview": "\\documentclass[10pt,journal,compsoc]{IEEEtran}\n\\usepackage{amsmath,amssymb,amsfonts}\n\\usepackage{graphicx}\n\\usepackage{cite}\n\\usepackage{booktabs}\n\n\\title{Your Research Paper Title Goes Here}\n\\author{"}, {"id": "banglasentemo55k", "name": "Banglasentemo55K", "slug": "banglasentemo55k", "workspace": "Sarcasm", "path": "E:\\research\\Sarcasm\\projects\\banglasentemo55k", "has_pdf": true, "page_count": 32, "doc_class": "article", "updated_at": 1798309943.310671, "updated_at_str": "Dec 27, 2026 12:32 AM", "preview": "\\documentclass[11pt,a4paper]{article}\n\n% --- Packages (Universally available in Overleaf pdfLaTeX & standard TeX Live) ---\n\\usepackage[utf8]{inputenc}\n\\usepackage[T1]{fontenc}\n\\usepackage{lmodern}\n\\us"}, {"id": "bengali_sentiment_7class", "name": "Bengali Sentiment 7Class", "slug": "bengali_sentiment_7class", "workspace": "latex_studio(own)", "path": "E:\\github-projects\\latex_studio(own)\\projects\\bengali_sentiment_7class", "has_pdf": true, "page_count": 6, "doc_class": "IEEEtran", "updated_at": 1797588983.6358924, "updated_at_str": "Dec 18, 2026 04:16 PM", "preview": "\\documentclass[conference]{IEEEtran}\n\\IEEEoverridecommandlockouts\n\\usepackage{amsmath,amssymb,amsfonts}\n\\usepackage{algorithmic}\n\\usepackage{graphicx}\n\\usepackage{textcomp}\n\\usepackage{xcolor}\n\\usepac"}, {"id": "edtech_undergraduate_catalogue", "name": "Edtech Undergraduate Catalogue", "slug": "edtech_undergraduate_catalogue", "workspace": "latex-studio", "path": "C:\\Users\\ASUS\\.gemini\\config\\plugins\\latex-studio\\projects\\edtech_undergraduate_catalogue", "has_pdf": true, "page_count": 203, "doc_class": "article", "updated_at": 1797433812.7624679, "updated_at_str": "Dec 16, 2026 09:10 PM", "preview": "\\documentclass[10pt]{article}\n\n\\usepackage[\n  paperwidth=7in,\n  paperheight=9.5in,\n  left=0.7in,\n  right=0.7in,\n  top=0.7in,\n  bottom=0.7in\n]{geometry}\n\\usepackage{mathptmx}\n\\usepackage{fancyhdr}\n\\use"}];
+    let currentProjectId = "";
+    let projectsList = [];
     let currentPdfBase64 = "";
     let currentPdfHash = "";
     let currentPdfDoc = null;
     let firstPageUnscaledWidth = 595;
     let pageAspectRatios = {};
 
-    let projectFiles = ["main.tex", "references.bib"];
-    let fileContents = {"main.tex": "", "references.bib": ""};
-    let diskHashes = {"main.tex": "", "references.bib": ""};
+    let projectFiles = [];
+    let fileContents = {};
+    let diskHashes = {};
     let projectTree = [];
-    let currentTreeHash = "e3b0c44298fc1c14";
+    let currentTreeHash = "";
     let expandedFolders = new Set(['figures', 'sections', 'tables']);
     let selectedFolder = '';
     let uploadTargetFolder = '';
@@ -3474,9 +3474,17 @@
         renderPdfFromBase64(currentPdfBase64, false);
       }
 
-      // 2. Resolve live backend API URL & start self-healing heartbeat + disk-sync loop
-      const resolvedUrl = await resolveApiBase();
-      startHeartbeatLoop();
+      // 2. Resolve live backend API URL & start self-healing heartbeat + disk-sync loop (local mode only)
+      const resolvedUrl = CLOUD_CONFIG.isWebMode ? null : await resolveApiBase();
+      if (!CLOUD_CONFIG.isWebMode) {
+        startHeartbeatLoop();
+      } else {
+        setBackendConnectionState(false);
+        const lbl = document.getElementById('dashBackendLabel');
+        const dot = document.getElementById('dashBackendDot');
+        if (dot) dot.className = 'ls-dot ls-dot-success';
+        if (lbl) lbl.innerText = 'Cloud Mode Active';
+      }
 
       // 3. Inspect URL query params
       const urlParams = new URLSearchParams(window.location.search);
@@ -3489,7 +3497,9 @@
       }
 
       // 5. Determine initial view & always sync stale embedded buffers against disk when online
-      if (urlView === 'projects' || urlView === 'dashboard') {
+      if (CLOUD_CONFIG.isWebMode) {
+        showProjectsDashboard();
+      } else if (urlView === 'projects' || urlView === 'dashboard') {
         showProjectsDashboard();
       } else if (urlProject) {
         if (resolvedUrl) {
@@ -3512,7 +3522,11 @@
           currentProjectId = targetProj;
           updateStudioProjectHeader();
         }
-        switchToStudioView(currentProjectId);
+        if (projectsList.length > 0 || currentPdfBase64 || fileContents['main.tex']) {
+          switchToStudioView(currentProjectId);
+        } else {
+          showProjectsDashboard();
+        }
       }
 
       // Sync immediately whenever user returns to this tab/sidecar panel
@@ -3651,6 +3665,10 @@
     }
 
     async function fetchProjectsList() {
+      if (CLOUD_CONFIG.isWebMode) {
+        await fetchCloudProjectsList();
+        return;
+      }
       try {
         const res = await fetch(`${API_BASE}/api/projects`, { cache: 'no-store' });
         if (res.ok) {
@@ -4780,7 +4798,7 @@
       }
     }
 
-    function openAssetPreview(relPath, kind, size) {
+    async function openAssetPreview(relPath, kind, size) {
       activeAssetPath = relPath;
       const panel = document.getElementById('assetPreviewPanel');
       const pathEl = document.getElementById('assetPreviewPath');
@@ -4791,6 +4809,27 @@
       pathEl.textContent = relPath;
       infoEl.textContent = `${kind.toUpperCase()} • ${formatFileSize(size)}`;
       panel.classList.remove('hidden');
+
+      if (pureCloudMode && activeCloudProjectId) {
+        stage.innerHTML = '<div style="font-size:12px; color:var(--text-muted);">Loading cloud asset...</div>';
+        try {
+          const d = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/assets?path=${encodeURIComponent(relPath)}&format=base64`);
+          const dataUrl = `data:${d.mime || 'application/octet-stream'};base64,${d.data_base64 || ''}`;
+          if (kind === 'image') {
+            stage.innerHTML = '';
+            const img = document.createElement('img');
+            img.alt = relPath;
+            img.onload = () => { infoEl.textContent = `${img.naturalWidth} × ${img.naturalHeight} px • ${formatFileSize(size)}`; };
+            img.src = dataUrl;
+            stage.appendChild(img);
+          } else {
+            stage.innerHTML = `<iframe src="${dataUrl}" title="${escapeHtml(relPath)}" style="width:100%; height:100%; border:none; border-radius:6px; background:#fff;"></iframe>`;
+          }
+        } catch (err) {
+          stage.innerHTML = `<div style="font-size:12px; color:var(--danger-text);">Could not load cloud asset: ${escapeHtml(err.message)}</div>`;
+        }
+        return;
+      }
 
       if (!backendOnline) {
         stage.innerHTML = '<div style="font-size:12px; color:var(--text-muted);">Start backend server to preview local figure files.</div>';
@@ -4833,6 +4872,14 @@
     }
 
     async function refreshProjectTree() {
+      if (pureCloudMode && activeCloudProjectId) {
+        try {
+          const data = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}`);
+          projectTree = buildTreeFromCloudFiles(data.files || []);
+          renderFileTree();
+        } catch (err) {}
+        return;
+      }
       if (!backendOnline || !currentProjectId) return;
       try {
         const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/tree`, { cache: 'no-store' });
@@ -6173,6 +6220,52 @@
       btn.disabled = true;
       btn.innerText = "Creating...";
       try {
+        if (CLOUD_CONFIG.isWebMode) {
+          if (!cloudSession || !cloudSession.access_token) {
+            closeNewProjectModal();
+            openAuthModal();
+            return;
+          }
+          const safeTitle = name.replace(/[\\{}]/g, '');
+          const starterTex = template === 'ieee'
+            ? [
+                '\\documentclass[10pt,journal,compsoc]{IEEEtran}',
+                '\\usepackage{amsmath,amssymb,graphicx}',
+                `\\title{${safeTitle}}`,
+                `\\author{${cloudSession.username}}`,
+                '\\begin{document}',
+                '\\maketitle',
+                '\\section{Introduction}',
+                'Start writing...',
+                '\\end{document}',
+                '',
+              ].join('\n')
+            : [
+                '\\documentclass[11pt]{article}',
+                '\\usepackage{amsmath,amssymb,graphicx}',
+                `\\title{${safeTitle}}`,
+                `\\author{${cloudSession.username}}`,
+                '\\begin{document}',
+                '\\maketitle',
+                'Start writing...',
+                '\\end{document}',
+                '',
+              ].join('\n');
+          const created = await cloudFetch('/projects', {
+            method: 'POST',
+            body: JSON.stringify({
+              title: name,
+              slug: name.toLowerCase().replace(/[^a-z0-9_]+/g, '_'),
+              doc_class: template === 'ieee' ? 'IEEEtran' : 'article',
+              files: [{ path: 'main.tex', kind: 'text', content_text: starterTex }],
+            }),
+          });
+          await fetchCloudProjectsList();
+          closeNewProjectModal();
+          await openCloudProjectDirect(created.project.id);
+          showToast("New Cloud Project Created!", name, false);
+          return;
+        }
         const res = await fetch(`${API_BASE}/api/projects/new`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -6477,11 +6570,19 @@
       }
       if (CLOUD_CONFIG.isWebMode) {
         activeCloudProjectId = null;
+        projectsList = [];
+        projectFiles = [];
+        fileContents = {};
+        projectTree = [];
+        currentPdfBase64 = '';
+        currentPdfHash = '';
+        currentProjectId = '';
+        showProjectsDashboard();
       }
       updateCloudHeaderUI();
       closeAuthModal();
       renderProjectsDashboard(projectsList);
-      showToast('Signed Out', 'Local projects remain available offline.', false);
+      showToast('Signed Out', CLOUD_CONFIG.isWebMode ? 'Sign in to access your cloud projects.' : 'Local projects remain available offline.', false);
     }
 
     async function fetchCloudProjectsList() {
@@ -6537,6 +6638,102 @@
       closeModalEl('shareModal');
     }
 
+    function collectBinaryPathsFromTree(nodes) {
+      const out = [];
+      const walk = (arr) => {
+        (arr || []).forEach((n) => {
+          if (n.type === 'dir' && n.children) walk(n.children);
+          else if (n.type === 'file' && !n.editable) out.push(n.path);
+        });
+      };
+      walk(nodes);
+      return out;
+    }
+
+    function buildTreeFromCloudFiles(cloudFiles) {
+      const root = [];
+      const ensureDir = (arr, name, fullPath) => {
+        let existing = arr.find((x) => x.type === 'dir' && x.name === name);
+        if (!existing) {
+          existing = { name, path: fullPath, type: 'dir', kind: 'folder', size: 0, mtime: 0, children: [] };
+          arr.push(existing);
+        }
+        return existing;
+      };
+      const classify = (p) => {
+        const ext = (p.slice(p.lastIndexOf('.')) || '').toLowerCase();
+        if (ext === '.tex') return 'tex';
+        if (ext === '.bib') return 'bib';
+        if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp'].includes(ext)) return 'image';
+        if (ext === '.pdf') return 'pdf';
+        if (['.csv', '.tsv', '.json', '.yaml', '.yml', '.xml', '.dat'].includes(ext)) return 'data';
+        if (['.ttf', '.otf', '.woff', '.woff2'].includes(ext)) return 'font';
+        return 'text';
+      };
+      (cloudFiles || []).forEach((f) => {
+        const parts = String(f.path || '').split('/').filter(Boolean);
+        if (!parts.length) return;
+        let cur = root;
+        for (let i = 0; i < parts.length - 1; i++) {
+          const full = parts.slice(0, i + 1).join('/');
+          cur = ensureDir(cur, parts[i], full).children;
+        }
+        const name = parts[parts.length - 1];
+        cur.push({
+          name,
+          path: f.path,
+          type: 'file',
+          kind: classify(f.path),
+          size: f.size_bytes || 0,
+          mtime: 0,
+          editable: f.kind === 'text',
+        });
+      });
+      const sortNodes = (arr) => {
+        arr.sort((a, b) => {
+          if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+          return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+        });
+        arr.forEach((n) => { if (n.children) sortNodes(n.children); });
+      };
+      sortNodes(root);
+      return root;
+    }
+
+    async function arrayBufferToBase64Async(buf) {
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      return btoa(bin);
+    }
+
+    async function uploadLocalBinariesToCloud(cloudId, btn) {
+      if (!backendOnline || !currentProjectId) return 0;
+      const binPaths = collectBinaryPathsFromTree(projectTree);
+      if (!binPaths.length) return 0;
+      let uploaded = 0;
+      for (let i = 0; i < binPaths.length; i++) {
+        const rel = binPaths[i];
+        if (btn) btn.innerText = `Syncing assets (${i + 1}/${binPaths.length})...`;
+        try {
+          const r = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/assets?path=${encodeURIComponent(rel)}`);
+          if (!r.ok) continue;
+          const b64 = await arrayBufferToBase64Async(await r.arrayBuffer());
+          await cloudFetch(`/projects/${encodeURIComponent(cloudId)}/files/upload`, {
+            method: 'POST',
+            body: JSON.stringify({ files: [{ path: rel, data_base64: b64 }] }),
+          });
+          uploaded++;
+        } catch (e) {
+          console.warn('Asset upload skipped:', rel, e);
+        }
+      }
+      return uploaded;
+    }
+
     async function enableCloudShare() {
       const errEl = document.getElementById('shareErrorMsg');
       const btn = document.getElementById('enableCloudShareBtn');
@@ -6583,6 +6780,25 @@
           activeCloudProjectId = created.project.id;
           activeCloudRole = 'owner';
           activeCloudRevision = created.project.cloud_revision || 1;
+          // Upload all local figures/PDFs/binary assets so remote compile has every includegraphics file!
+          await uploadLocalBinariesToCloud(activeCloudProjectId, btn);
+          // Also push compiled PDF cache so collaborators see the PDF immediately!
+          if (currentPdfBase64) {
+            try {
+              const info = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/manifest`);
+              if (info.source_hash) {
+                await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/cache-pdf`, {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    source_hash: info.source_hash,
+                    pdf_base64: currentPdfBase64,
+                    page_count: currentPdfDoc ? currentPdfDoc.numPages : 1,
+                    compile_time: 0,
+                  }),
+                });
+              }
+            } catch (e) {}
+          }
         }
         await connectRealtimeChannel(activeCloudProjectId);
         await fetchCloudProjectsList();
@@ -6754,6 +6970,7 @@
         currentProjectId = (data.project && data.project.title) || cloudId;
         const textFiles = (data.files || []).filter((f) => f.kind === 'text');
         projectFiles = textFiles.map((f) => f.path);
+        projectTree = buildTreeFromCloudFiles(data.files || []);
         fileContents = {};
         diskHashes = {};
         for (const f of textFiles) {
@@ -6769,12 +6986,13 @@
         dirtyFiles = {};
         updateDirtyUI();
         updateLineNumbers();
+        renderFileTree();
         updateCloudHeaderUI();
         currentView = 'studio';
         document.getElementById('projectsDashboardView').classList.add('hidden');
         document.getElementById('studioView').classList.remove('hidden');
         if (currentPdfBase64) await renderPdfFromBase64(currentPdfBase64, false);
-        else document.getElementById('pagesViewport').innerHTML = '<div class="ls-pdf-msg">No cached PDF yet. Click <strong>Recompile</strong> to build via Koyeb worker.</div>';
+        else document.getElementById('pagesViewport').innerHTML = '<div class="ls-pdf-msg">No cached PDF yet. Click <strong>Recompile</strong> to build via cloud compile worker.</div>';
         await connectRealtimeChannel(cloudId);
         setSyncFooter(`Cloud Live (${activeCloudRole})`, false);
       } catch (err) {
