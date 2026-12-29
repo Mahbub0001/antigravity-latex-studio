@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: latex-studio-compile-worker
+    runtime: docker
+    plan: free
+    region: singapore
+    rootDir: compile-worker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: WORKER_SECRET
+        generateValue: true
+      - key: PDF_CACHE_MAX_MB
+        value: "150"
+      - key: COMPILE_TIMEOUT_S
+        value: "90"
+      - key: QUEUE_WAIT_S
+        value: "45"
