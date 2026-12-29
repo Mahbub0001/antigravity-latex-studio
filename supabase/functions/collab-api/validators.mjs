@@ -13,8 +13,10 @@ export const SAFE_ASSET_EXTS = new Set([
   ".ttf", ".otf", ".woff", ".woff2",
 ]);
 
+export const SHA256_RE = /^[0-9a-f]{64}$/;
+
 export const EXCLUDED_FILES = new Set([
-  "metadata.json", "latex_studio.html", ".DS_Store", "Thumbs.db", "main.pdf",
+  "metadata.json", "latex_studio.html", ".DS_Store", "Thumbs.db",
 ]);
 
 export const IGNORED_DIRS = new Set([
@@ -47,7 +49,8 @@ export function isSafeRelativePath(rawPath) {
     return false;
   }
   const base = parts[parts.length - 1];
-  if (EXCLUDED_FILES.has(base)) return false;
+  // Block compiled root main.pdf while allowing figures/main.pdf
+  if (EXCLUDED_FILES.has(base) || norm.toLowerCase() === "main.pdf") return false;
   const ext = getExtension(base);
   return SAFE_ASSET_EXTS.has(ext);
 }

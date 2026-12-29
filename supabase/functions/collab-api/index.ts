@@ -2,6 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "@supabase/supabase-js";
 import {
   UUID_RE,
+  SHA256_RE,
   normalizeUsername,
   isValidUsername,
   usernameToInternalEmail,
@@ -19,6 +20,12 @@ const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "
 
 const MAX_TEXT_BYTES = 1_000_000;
 const MAX_BINARY_BYTES = 15 * 1024 * 1024;
+const MAX_TOTAL_COMPILE_BYTES = 35 * 1024 * 1024;
+const MAX_PDF_CACHE_BYTES = 35 * 1024 * 1024;
+const MAX_SYNCTEX_DECOMPRESSED_BYTES = 10 * 1024 * 1024;
+const MAX_YJS_STATE_B64_CHARS = 2_500_000;
+const WORKER_FETCH_TIMEOUT_MS = 55_000;
+const UTF8_ENCODER = new TextEncoder();
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -45,12 +52,24 @@ function getAnonClient() {
   });
 }
 
+function decodeBase64Safe(b64: string, maxBytes: number): Uint8Array | null {
+  try {
+    const clean = b64.includes(",") && b64.startsWith("data:") ? b64.split(",", 2)[1] : b64;
+    if ((clean.length * 3) / 4 > maxBytes + 8) return null;
+    const bin = atob(clean);
+    if (bin.length > maxBytes) return null;
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 function decodeBase64(b64: string): Uint8Array {
-  const clean = b64.includes(",") && b64.startsWith("data:") ? b64.split(",", 2)[1] : b64;
-  const bin = atob(clean);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
+  const bytes = decodeBase64Safe(b64, MAX_PDF_CACHE_BYTES);
+  if (!bytes) throw new Error("Invalid or oversized base64 payload");
+  return bytes;
 }
 
 function encodeBase64(bytes: Uint8Array): string {
@@ -130,6 +149,9 @@ async function requireMember(
 }
 
 async function bumpProjectRevision(admin: ReturnType<typeof getAdminClient>, projectId: string) {
+  const { data, error } = await admin.rpc("bump_project_revision", { p_project_id: projectId });
+  if (!error && typeof data === "number") return data;
+  // Safe fallback if RPC hasn't propagated yet
   const { data: proj } = await admin
     .from("collab_projects")
     .select("cloud_revision")
@@ -162,10 +184,27 @@ async function fetchMembers(admin: ReturnType<typeof getAdminClient>, projectId:
 async function resolveSynctexFromB64(synctexGzB64: string, page: number, xBp: number, yBp: number) {
   if (!synctexGzB64 || page < 1) return null;
   try {
-    const gzBytes = decodeBase64(synctexGzB64);
+    const gzBytes = decodeBase64Safe(synctexGzB64, 5 * 1024 * 1024);
+    if (!gzBytes) return null;
     const ds = new DecompressionStream("gzip");
-    const stream = new Blob([gzBytes]).stream().pipeThrough(ds);
-    const raw = await new Response(stream).text();
+    const reader = new Blob([gzBytes]).stream().pipeThrough(ds).getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > MAX_SYNCTEX_DECOMPRESSED_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const ch of chunks) { merged.set(ch, offset); offset += ch.byteLength; }
+    const raw = new TextDecoder().decode(merged);
     const inputs: Record<string, string> = {};
     let mag = 1000;
     let unit = 1;
@@ -188,9 +227,10 @@ async function resolveSynctexFromB64(synctexGzB64: string, page: number, xBp: nu
             let fpath = line.slice(idx2 + 1).trim().replace(/\\/g, "/");
             const marker = fpath.lastIndexOf("/./");
             if (marker >= 0) fpath = fpath.slice(marker + 3);
+            else if (fpath.startsWith("./")) fpath = fpath.slice(2);
             else {
-              const parts = fpath.split("/");
-              fpath = parts[parts.length - 1];
+              const tmpMatch = fpath.match(/\/ls_compile_[^/]+\/(.+)$/);
+              if (tmpMatch) fpath = tmpMatch[1];
             }
             if (fpath && isTextEditablePath(fpath)) inputs[tag] = fpath;
           }
@@ -427,12 +467,16 @@ Deno.serve(async (req: Request) => {
         return json({ error: projErr?.message || "Could not create cloud project" }, 500);
       }
 
-      await admin.from("collab_members").insert({
+      const { error: memErr } = await admin.from("collab_members").insert({
         project_id: proj.id,
         user_id: user.id,
         role: "owner",
         added_by: user.id,
       });
+      if (memErr) {
+        await admin.from("collab_projects").delete().eq("id", proj.id);
+        return json({ error: memErr.message || "Could not assign project owner" }, 500);
+      }
 
       const incomingFiles = Array.isArray(body.files) ? (body.files as Array<Record<string, unknown>>) : [];
       if (incomingFiles.length === 0) {
@@ -448,7 +492,7 @@ Deno.serve(async (req: Request) => {
           kind: "text",
           content_text: starterTex,
           sha256: await sha256Hex(starterTex),
-          size_bytes: new TextEncoder().encode(starterTex).length,
+          size_bytes: UTF8_ENCODER.encode(starterTex).length,
           updated_by: user.id,
         });
       } else {
@@ -457,24 +501,26 @@ Deno.serve(async (req: Request) => {
           if (!isSafeRelativePath(rel)) continue;
           if (f.kind === "text" || (f.kind !== "binary" && isTextEditablePath(rel))) {
             const text = String(f.content_text ?? "");
-            if (text.length > MAX_TEXT_BYTES) continue;
+            const byteLen = UTF8_ENCODER.encode(text).length;
+            if (byteLen > MAX_TEXT_BYTES) continue;
             await admin.from("collab_files").upsert({
               project_id: proj.id,
               path: rel,
               kind: "text",
               content_text: text,
               sha256: await sha256Hex(text),
-              size_bytes: new TextEncoder().encode(text).length,
+              size_bytes: byteLen,
               updated_by: user.id,
             }, { onConflict: "project_id,path" });
           } else if (f.data_base64) {
-            const bytes = decodeBase64(String(f.data_base64));
-            if (bytes.length > MAX_BINARY_BYTES) continue;
+            const bytes = decodeBase64Safe(String(f.data_base64), MAX_BINARY_BYTES);
+            if (!bytes) continue;
             const storagePath = `${proj.id}/${rel}`;
-            await admin.storage.from("latex-assets").upload(storagePath, bytes, {
+            const { error: upErr } = await admin.storage.from("latex-assets").upload(storagePath, bytes, {
               upsert: true,
               contentType: guessMime(rel),
             });
+            if (upErr) continue;
             await admin.from("collab_files").upsert({
               project_id: proj.id,
               path: rel,
@@ -549,7 +595,8 @@ Deno.serve(async (req: Request) => {
       if (pathsToRemove.length > 0) {
         await admin.storage.from("latex-assets").remove(pathsToRemove);
       }
-      await admin.from("collab_projects").delete().eq("id", projectId);
+      const { error: delErr } = await admin.from("collab_projects").delete().eq("id", projectId);
+      if (delErr) return json({ error: delErr.message }, 500);
       return json({ deleted: projectId });
     }
 
@@ -584,15 +631,20 @@ Deno.serve(async (req: Request) => {
       const items = Array.isArray(body.files) ? (body.files as Array<Record<string, unknown>>) : [];
       if (items.length === 0) return json({ error: "No files supplied" }, 400);
 
-      const updated: Array<{ path: string; sha256: string }> = [];
+      // Phase 1: validate ALL items and pre-check ALL optimistic conflicts BEFORE writing any row
+      const stagedRows: Array<{ row: Record<string, unknown>; path: string; sha256: string }> = [];
       for (const item of items) {
         const rel = String(item.path ?? "");
         if (!isTextEditablePath(rel)) {
           return json({ error: `Invalid or non-editable path: ${rel}` }, 400);
         }
         const contentText = String(item.content_text ?? "");
-        if (contentText.length > MAX_TEXT_BYTES) {
-          return json({ error: `File exceeds 1MB limit: ${rel}` }, 400);
+        const byteLen = UTF8_ENCODER.encode(contentText).length;
+        if (byteLen > MAX_TEXT_BYTES) {
+          return json({ error: `File exceeds 1MB UTF-8 limit: ${rel}` }, 400);
+        }
+        if (typeof item.yjs_state_b64 === "string" && item.yjs_state_b64.length > MAX_YJS_STATE_B64_CHARS) {
+          return json({ error: `Yjs state exceeds limit: ${rel}` }, 400);
         }
         const expectedHash = item.expected_sha256 ? String(item.expected_sha256) : "";
         if (expectedHash && !body.force) {
@@ -618,15 +670,22 @@ Deno.serve(async (req: Request) => {
           path: rel,
           kind: "text",
           content_text: contentText,
+          storage_path: null,
           sha256: newHash,
-          size_bytes: new TextEncoder().encode(contentText).length,
+          size_bytes: byteLen,
           updated_by: user.id,
           updated_at: new Date().toISOString(),
         };
         if (typeof item.yjs_state_b64 === "string") row.yjs_state_b64 = item.yjs_state_b64;
-        const { error: upErr } = await admin.from("collab_files").upsert(row, { onConflict: "project_id,path" });
+        stagedRows.push({ row, path: rel, sha256: newHash });
+      }
+
+      // Phase 2: commit all validated rows atomically enough + single atomic revision bump
+      const updated: Array<{ path: string; sha256: string }> = [];
+      for (const s of stagedRows) {
+        const { error: upErr } = await admin.from("collab_files").upsert(s.row, { onConflict: "project_id,path" });
         if (upErr) return json({ error: upErr.message }, 500);
-        updated.push({ path: rel, sha256: newHash });
+        updated.push({ path: s.path, sha256: s.sha256 });
       }
       const rev = await bumpProjectRevision(admin, projectId);
       return json({ success: true, cloud_revision: rev, updated });
@@ -647,25 +706,41 @@ Deno.serve(async (req: Request) => {
           skipped.push(rel || "(invalid)");
           continue;
         }
-        const bytes = decodeBase64(String(item.data_base64 ?? ""));
-        if (bytes.length > MAX_BINARY_BYTES) {
+        const bytes = decodeBase64Safe(String(item.data_base64 ?? ""), MAX_BINARY_BYTES);
+        if (!bytes) {
           skipped.push(rel);
           continue;
         }
         const hash = await sha256Hex(bytes);
         if (isTextEditablePath(rel) && bytes.length <= MAX_TEXT_BYTES) {
           const text = new TextDecoder().decode(bytes);
-          await admin.from("collab_files").upsert({
+          const textHash = await sha256Hex(text);
+          // Clean up any prior binary blob if replacing a >1MB file with text
+          const { data: prev } = await admin
+            .from("collab_files")
+            .select("storage_path")
+            .eq("project_id", projectId)
+            .eq("path", rel)
+            .maybeSingle();
+          const { error: upErr } = await admin.from("collab_files").upsert({
             project_id: projectId,
             path: rel,
             kind: "text",
             content_text: text,
-            sha256: await sha256Hex(text),
+            storage_path: null,
+            sha256: textHash,
             size_bytes: bytes.length,
             updated_by: user.id,
             updated_at: new Date().toISOString(),
           }, { onConflict: "project_id,path" });
-          saved.push({ path: rel, kind: "text", sha256: await sha256Hex(text) });
+          if (upErr) {
+            skipped.push(rel);
+            continue;
+          }
+          if (prev?.storage_path) {
+            await admin.storage.from("latex-assets").remove([prev.storage_path]);
+          }
+          saved.push({ path: rel, kind: "text", sha256: textHash });
         } else {
           const storagePath = `${projectId}/${rel}`;
           const { error: stErr } = await admin.storage.from("latex-assets").upload(storagePath, bytes, {
@@ -676,16 +751,21 @@ Deno.serve(async (req: Request) => {
             skipped.push(rel);
             continue;
           }
-          await admin.from("collab_files").upsert({
+          const { error: upErr } = await admin.from("collab_files").upsert({
             project_id: projectId,
             path: rel,
             kind: "binary",
+            content_text: null,
             storage_path: storagePath,
             sha256: hash,
             size_bytes: bytes.length,
             updated_by: user.id,
             updated_at: new Date().toISOString(),
           }, { onConflict: "project_id,path" });
+          if (upErr) {
+            skipped.push(rel);
+            continue;
+          }
           saved.push({ path: rel, kind: "binary", sha256: hash });
         }
       }
@@ -699,7 +779,8 @@ Deno.serve(async (req: Request) => {
       if (m.error) return m.error;
       const body = await readJson(req);
       let rel = String(body.path ?? "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
-      if (rel && !rel.split("/").pop()?.includes(".")) rel += ".tex";
+      if (!rel || rel.endsWith("/")) return json({ error: "Invalid file path" }, 400);
+      if (!rel.split("/").pop()?.includes(".")) rel += ".tex";
       if (!isTextEditablePath(rel)) return json({ error: "Invalid or unsupported file path" }, 400);
       const { data: exists } = await admin
         .from("collab_files")
@@ -709,17 +790,19 @@ Deno.serve(async (req: Request) => {
         .maybeSingle();
       if (exists) return json({ error: "File already exists" }, 409);
       const contentText = String(body.content_text ?? "");
-      if (contentText.length > MAX_TEXT_BYTES) return json({ error: "File exceeds 1MB" }, 400);
+      const byteLen = UTF8_ENCODER.encode(contentText).length;
+      if (byteLen > MAX_TEXT_BYTES) return json({ error: "File exceeds 1MB UTF-8 limit" }, 400);
       const hash = await sha256Hex(contentText);
-      await admin.from("collab_files").insert({
+      const { error: insErr } = await admin.from("collab_files").insert({
         project_id: projectId,
         path: rel,
         kind: "text",
         content_text: contentText,
         sha256: hash,
-        size_bytes: new TextEncoder().encode(contentText).length,
+        size_bytes: byteLen,
         updated_by: user.id,
       });
+      if (insErr) return json({ error: insErr.message }, 500);
       const rev = await bumpProjectRevision(admin, projectId);
       return json({ success: true, path: rel, sha256: hash, cloud_revision: rev });
     }
@@ -758,6 +841,12 @@ Deno.serve(async (req: Request) => {
       for (const f of affected) {
         const dest = f.path === oldPath ? newPath : newPath + f.path.slice(oldPath.length);
         if (!isSafeRelativePath(dest)) return json({ error: `Invalid destination path: ${dest}` }, 400);
+        if (f.kind === "binary" && isTextEditablePath(dest)) {
+          return json({ error: `Cannot rename binary asset to text extension: ${dest}` }, 400);
+        }
+        if (f.kind === "text" && !isTextEditablePath(dest)) {
+          return json({ error: `Cannot rename text file to binary extension: ${dest}` }, 400);
+        }
         if (dest !== f.path && existingSet.has(dest)) {
           return json({ error: `Destination already exists: ${dest}` }, 409);
         }
@@ -769,12 +858,19 @@ Deno.serve(async (req: Request) => {
         let nextStorage = f.storage_path;
         if (f.kind === "binary" && f.storage_path) {
           nextStorage = `${projectId}/${dest}`;
-          await admin.storage.from("latex-assets").move(f.storage_path, nextStorage);
+          const { error: mvErr } = await admin.storage.from("latex-assets").move(f.storage_path, nextStorage);
+          if (mvErr) return json({ error: `Storage move failed: ${mvErr.message}` }, 500);
         }
-        await admin
+        const { error: updErr } = await admin
           .from("collab_files")
           .update({ path: dest, storage_path: nextStorage, updated_by: user.id, updated_at: new Date().toISOString() })
           .eq("id", f.id);
+        if (updErr) {
+          if (f.kind === "binary" && f.storage_path && nextStorage !== f.storage_path) {
+            await admin.storage.from("latex-assets").move(nextStorage, f.storage_path);
+          }
+          return json({ error: `Database update failed: ${updErr.message}` }, 500);
+        }
       }
       const rev = await bumpProjectRevision(admin, projectId);
       return json({ success: true, old_path: oldPath, new_path: newPath, cloud_revision: rev });
@@ -795,7 +891,8 @@ Deno.serve(async (req: Request) => {
       if (toDelete.length === 0) return json({ error: "File or folder not found" }, 404);
       const storageKeys = toDelete.map((f) => f.storage_path).filter(Boolean) as string[];
       if (storageKeys.length > 0) await admin.storage.from("latex-assets").remove(storageKeys);
-      await admin.from("collab_files").delete().in("id", toDelete.map((f) => f.id));
+      const { error: delErr } = await admin.from("collab_files").delete().in("id", toDelete.map((f) => f.id));
+      if (delErr) return json({ error: delErr.message }, 500);
       const rev = await bumpProjectRevision(admin, projectId);
       return json({ success: true, deleted: targetPath, cloud_revision: rev });
     }
@@ -816,7 +913,7 @@ Deno.serve(async (req: Request) => {
       if (row.kind === "text") {
         return new Response(row.content_text || "", {
           status: 200,
-          headers: { ...CORS_HEADERS, "Content-Type": guessMime(rel), "X-Content-Type-Options": "nosniff" },
+          headers: { ...CORS_HEADERS, "Content-Type": guessMime(rel), "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" },
         });
       }
       if (!row.storage_path) return json({ error: "Asset storage missing" }, 404);
@@ -827,15 +924,16 @@ Deno.serve(async (req: Request) => {
       if (asBase64) {
         return json({ path: rel, mime: guessMime(rel), data_base64: encodeBase64(bytes) });
       }
-      return new Response(bytes, {
-        status: 200,
-        headers: {
-          ...CORS_HEADERS,
-          "Content-Type": guessMime(rel),
-          "X-Content-Type-Options": "nosniff",
-          "Cache-Control": "no-store",
-        },
-      });
+      const assetHeaders: Record<string, string> = {
+        ...CORS_HEADERS,
+        "Content-Type": guessMime(rel),
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+      };
+      if (rel.toLowerCase().endsWith(".svg")) {
+        assetHeaders["Content-Security-Policy"] = "sandbox";
+      }
+      return new Response(bytes, { status: 200, headers: assetHeaders });
     }
 
     // Collaborator management (Owner only)
@@ -856,12 +954,13 @@ Deno.serve(async (req: Request) => {
       const check = canMutateMember(m.role, targetProf.id, proj?.owner_id, role);
       if (!check.ok) return json({ error: check.error }, 400);
 
-      await admin.from("collab_members").upsert({
+      const { error: memUpErr } = await admin.from("collab_members").upsert({
         project_id: projectId,
         user_id: targetProf.id,
         role,
         added_by: user.id,
       }, { onConflict: "project_id,user_id" });
+      if (memUpErr) return json({ error: memUpErr.message }, 500);
       return json({ success: true, members: await fetchMembers(admin, projectId) });
     }
 
@@ -878,21 +977,23 @@ Deno.serve(async (req: Request) => {
         const role = String(body.role ?? "").toLowerCase();
         const check = canMutateMember(m.role, targetUserId, proj?.owner_id, role);
         if (!check.ok) return json({ error: check.error }, 400);
-        await admin
+        const { error: updErr } = await admin
           .from("collab_members")
           .update({ role })
           .eq("project_id", projectId)
           .eq("user_id", targetUserId);
+        if (updErr) return json({ error: updErr.message }, 500);
         return json({ success: true, members: await fetchMembers(admin, projectId) });
       }
       if (req.method === "DELETE") {
         const check = canMutateMember(m.role, targetUserId, proj?.owner_id, undefined);
         if (!check.ok) return json({ error: check.error }, 400);
-        await admin
+        const { error: delErr } = await admin
           .from("collab_members")
           .delete()
           .eq("project_id", projectId)
           .eq("user_id", targetUserId);
+        if (delErr) return json({ error: delErr.message }, 500);
         return json({ success: true, members: await fetchMembers(admin, projectId) });
       }
     }
@@ -934,23 +1035,35 @@ Deno.serve(async (req: Request) => {
           success: false,
           worker_unconfigured: true,
           source_hash: sourceHash,
-          error: "Cloud compile worker (KOYEB_COMPILE_URL) is not configured yet. Deploy compile-worker/ on Koyeb Free or compile from Owner's Local Studio.",
+          error: "Cloud compile worker (KOYEB_COMPILE_URL) is not configured yet. Deploy compile-worker/ on Render Free or compile from Owner's Local Studio.",
         }, 503);
       }
 
       const workerFiles: Array<Record<string, unknown>> = [];
+      let totalBytes = 0;
       for (const f of fileRows) {
         if (f.kind === "text") {
-          workerFiles.push({ path: f.path, kind: "text", content_text: f.content_text || "" });
-        } else if (f.storage_path) {
-          const { data: blob } = await admin.storage.from("latex-assets").download(f.storage_path);
-          if (blob) {
-            workerFiles.push({
-              path: f.path,
-              kind: "binary",
-              data_base64: encodeBase64(new Uint8Array(await blob.arrayBuffer())),
-            });
+          const txt = f.content_text || "";
+          totalBytes += UTF8_ENCODER.encode(txt).length;
+          if (totalBytes > MAX_TOTAL_COMPILE_BYTES) {
+            return json({ success: false, error: "Project exceeds 35 MB cloud compile limit" }, 413);
           }
+          workerFiles.push({ path: f.path, kind: "text", content_text: txt });
+        } else if (f.storage_path) {
+          const { data: blob, error: dlErr } = await admin.storage.from("latex-assets").download(f.storage_path);
+          if (dlErr || !blob) {
+            return json({ success: false, error: `Missing binary asset in storage: ${f.path}` }, 502);
+          }
+          const b = new Uint8Array(await blob.arrayBuffer());
+          totalBytes += b.byteLength;
+          if (totalBytes > MAX_TOTAL_COMPILE_BYTES) {
+            return json({ success: false, error: "Project exceeds 35 MB cloud compile limit" }, 413);
+          }
+          workerFiles.push({
+            path: f.path,
+            kind: "binary",
+            data_base64: encodeBase64(b),
+          });
         }
       }
 
@@ -958,12 +1071,27 @@ Deno.serve(async (req: Request) => {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (workerSecret) headers["X-Worker-Secret"] = workerSecret;
 
-      const resp = await fetch(`${koyebUrl}/compile`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ source_hash: sourceHash, main_file: "main.tex", files: workerFiles }),
-      });
-      const workerRes = await resp.json();
+      const ctrl = new AbortController();
+      const tid = setTimeout(() => ctrl.abort(), WORKER_FETCH_TIMEOUT_MS);
+      let resp: Response;
+      let workerText = "";
+      try {
+        resp = await fetch(`${koyebUrl}/compile`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ source_hash: sourceHash, main_file: "main.tex", files: workerFiles }),
+          signal: ctrl.signal,
+        });
+        workerText = await resp.text();
+      } catch (fetchErr) {
+        return json({ success: false, source_hash: sourceHash, error: `Compile worker unreachable/timed out: ${(fetchErr as Error)?.message}` }, 504);
+      } finally {
+        clearTimeout(tid);
+      }
+      let workerRes: Record<string, unknown> = {};
+      try { workerRes = JSON.parse(workerText); } catch {
+        return json({ success: false, source_hash: sourceHash, error: `Compile worker returned non-JSON (HTTP ${resp.status})` }, 502);
+      }
       if (!resp.ok || !workerRes.success || !workerRes.pdf_base64) {
         return json({
           success: false,
@@ -973,19 +1101,23 @@ Deno.serve(async (req: Request) => {
         }, resp.ok ? 200 : resp.status);
       }
 
-      const pdfBytes = decodeBase64(String(workerRes.pdf_base64));
-      const storagePdfPath = `cache/${sourceHash}.pdf`;
-      await admin.storage.from("latex-compile-cache").upload(storagePdfPath, pdfBytes, {
-        upsert: true,
-        contentType: "application/pdf",
-      });
-      await admin.from("collab_compile_cache").upsert({
-        source_hash: sourceHash,
-        storage_pdf_path: storagePdfPath,
-        synctex_gz_b64: workerRes.synctex_gz_b64 || "",
-        page_count: Number(workerRes.page_count || 0),
-        compile_time_s: Number(workerRes.compile_time || 0),
-      });
+      const pdfBytes = decodeBase64Safe(String(workerRes.pdf_base64), MAX_PDF_CACHE_BYTES);
+      if (pdfBytes) {
+        const storagePdfPath = `cache/${sourceHash}.pdf`;
+        const { error: upCacheErr } = await admin.storage.from("latex-compile-cache").upload(storagePdfPath, pdfBytes, {
+          upsert: true,
+          contentType: "application/pdf",
+        });
+        if (!upCacheErr) {
+          await admin.from("collab_compile_cache").upsert({
+            source_hash: sourceHash,
+            storage_pdf_path: storagePdfPath,
+            synctex_gz_b64: String(workerRes.synctex_gz_b64 || ""),
+            page_count: Number(workerRes.page_count || 0),
+            compile_time_s: Number(workerRes.compile_time || 0),
+          });
+        }
+      }
 
       return json({
         success: true,
@@ -1005,20 +1137,36 @@ Deno.serve(async (req: Request) => {
       const body = await readJson(req);
       const sourceHash = String(body.source_hash ?? "");
       const pdfB64 = String(body.pdf_base64 ?? "");
-      if (!sourceHash || !pdfB64) return json({ error: "source_hash and pdf_base64 required" }, 400);
-      const pdfBytes = decodeBase64(pdfB64);
+      const syncB64 = String(body.synctex_gz_b64 ?? "");
+      if (!SHA256_RE.test(sourceHash)) {
+        return json({ error: "source_hash must be 64-char lowercase hex SHA-256" }, 400);
+      }
+      if (!pdfB64) return json({ error: "pdf_base64 required" }, 400);
+      // Verify source_hash matches THIS project's actual files (blocks cross-project cache poisoning!)
+      const { data: pFiles } = await admin.from("collab_files").select("path, sha256").eq("project_id", projectId);
+      const actualHash = await computeSourceManifestHash(pFiles || []);
+      if (sourceHash !== actualHash) {
+        return json({ error: "source_hash does not match project manifest" }, 400);
+      }
+      const pdfBytes = decodeBase64Safe(pdfB64, MAX_PDF_CACHE_BYTES);
+      if (!pdfBytes) return json({ error: "Invalid or oversized PDF payload" }, 400);
+      if (syncB64 && !decodeBase64Safe(syncB64, 5 * 1024 * 1024)) {
+        return json({ error: "Invalid or oversized SyncTeX payload" }, 400);
+      }
       const storagePdfPath = `cache/${sourceHash}.pdf`;
-      await admin.storage.from("latex-compile-cache").upload(storagePdfPath, pdfBytes, {
+      const { error: stErr } = await admin.storage.from("latex-compile-cache").upload(storagePdfPath, pdfBytes, {
         upsert: true,
         contentType: "application/pdf",
       });
-      await admin.from("collab_compile_cache").upsert({
+      if (stErr) return json({ error: `Cache upload failed: ${stErr.message}` }, 500);
+      const { error: dbErr } = await admin.from("collab_compile_cache").upsert({
         source_hash: sourceHash,
         storage_pdf_path: storagePdfPath,
-        synctex_gz_b64: String(body.synctex_gz_b64 ?? ""),
+        synctex_gz_b64: syncB64,
         page_count: Number(body.page_count || 0),
         compile_time_s: Number(body.compile_time || 0),
       });
+      if (dbErr) return json({ error: `Cache metadata failed: ${dbErr.message}` }, 500);
       return json({ success: true, source_hash: sourceHash });
     }
 
@@ -1050,9 +1198,12 @@ Deno.serve(async (req: Request) => {
       const m = await requireMember(admin, projectId, user.id, ["owner", "editor", "viewer"]);
       if (m.error) return m.error;
       const body = await readJson(req);
-      const page = Number(body.page || 0);
-      const x = Number(body.x || 0);
-      const y = Number(body.y || 0);
+      const page = Number(body.page);
+      const x = Number(body.x);
+      const y = Number(body.y);
+      if (!Number.isInteger(page) || page < 1 || !Number.isFinite(x) || !Number.isFinite(y)) {
+        return json({ found: false, error: "Invalid synctex coordinates" }, 400);
+      }
       const { data: files } = await admin.from("collab_files").select("path, sha256").eq("project_id", projectId);
       const sourceHash = await computeSourceManifestHash(files || []);
       const { data: cacheHit } = await admin

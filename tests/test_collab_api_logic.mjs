@@ -9,6 +9,7 @@ import {
   hasRole,
   canMutateMember,
   computeSourceManifestHash,
+  SHA256_RE,
 } from "../supabase/functions/collab-api/validators.mjs";
 
 test("normalizeUsername lowercases and trims, isValidUsername enforces bounds and charset", () => {
@@ -51,6 +52,11 @@ test("isSafeRelativePath accepts valid LaTeX paths and blocks traversal and dang
     assert.equal(isSafeRelativePath(bad), false, `expected reject for ${bad}`);
   }
   assert.equal(isSafeRelativePath("figures/diagram.pdf"), true);
+  assert.equal(isSafeRelativePath("figures/main.pdf"), true);
+  assert.equal(isSafeRelativePath("MAIN.PDF"), false);
+  assert.equal(SHA256_RE.test("a".repeat(64)), true);
+  assert.equal(SHA256_RE.test("A".repeat(64)), false);
+  assert.equal(SHA256_RE.test("a".repeat(63)), false);
 });
 
 test("hasRole enforces strict role checks", () => {

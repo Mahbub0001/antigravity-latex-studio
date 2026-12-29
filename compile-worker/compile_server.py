@@ -1,4 +1,5 @@
 import base64
+import binascii
 import gzip
 import hashlib
 import hmac
@@ -11,12 +12,12 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from collections import OrderedDict
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from fastapi import FastAPI, Header, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 try:
@@ -26,12 +27,13 @@ except Exception:
 
 TECTONIC_BIN = os.environ.get("TECTONIC_BIN") or shutil.which("tectonic") or "tectonic"
 WORKER_SECRET = os.environ.get("WORKER_SECRET", "").strip()
+ALLOW_UNAUTH_WORKER = os.environ.get("ALLOW_UNAUTH_WORKER", "").strip() == "1"
 CACHE_DIR = Path(os.environ.get("PDF_CACHE_DIR", "/tmp/pdf_cache"))
 CACHE_MAX_BYTES = int(os.environ.get("PDF_CACHE_MAX_MB", "150")) * 1024 * 1024
-COMPILE_TIMEOUT_S = int(os.environ.get("COMPILE_TIMEOUT_S", "90"))
-QUEUE_WAIT_S = int(os.environ.get("QUEUE_WAIT_S", "45"))
+COMPILE_TIMEOUT_S = int(os.environ.get("COMPILE_TIMEOUT_S", "50"))
+QUEUE_WAIT_S = int(os.environ.get("QUEUE_WAIT_S", "30"))
 MAX_FILE_BYTES = 15 * 1024 * 1024
-MAX_TOTAL_BYTES = 40 * 1024 * 1024
+MAX_TOTAL_BYTES = 35 * 1024 * 1024
 
 EDITABLE_EXTS = {".tex", ".bib", ".cls", ".sty", ".txt", ".md", ".bst", ".def", ".cfg"}
 SAFE_EXTS = EDITABLE_EXTS | {
@@ -41,7 +43,7 @@ SAFE_EXTS = EDITABLE_EXTS | {
     ".ttf", ".otf", ".woff", ".woff2",
 }
 IGNORED_DIRS = {".git", ".trash", "__pycache__", ".ipynb_checkpoints", "node_modules"}
-EXCLUDED_FILES = {"metadata.json", "latex_studio.html", ".DS_Store", "Thumbs.db", "main.pdf"}
+EXCLUDED_FILES = {"metadata.json", "latex_studio.html", ".DS_Store", "Thumbs.db"}
 
 _BENGALI_CHAR_RE = re.compile(r"[\u0980-\u09FF\u0964\u0965]")
 _BENGALI_SETUP_RE = re.compile(
@@ -113,6 +115,9 @@ class LruPdfCache:
                     "compile_time": float(meta.get("compile_time", 0.0)),
                 }
             except Exception:
+                pdf_path.unlink(missing_ok=True)
+                meta_path.unlink(missing_ok=True)
+                self._entries.pop(safe_key, None)
                 return None
 
     def put(self, key: str, pdf_bytes: bytes, synctex_gz_b64: str, page_count: int, compile_time: float) -> None:
@@ -135,10 +140,19 @@ class LruPdfCache:
                 op, om = self._paths(old_k)
                 op.unlink(missing_ok=True)
                 om.unlink(missing_ok=True)
-            pdf_path.write_bytes(pdf_bytes)
-            meta_path.write_bytes(meta_raw)
-            self._entries[safe_key] = entry_size
-            self._total_bytes += entry_size
+            tag = uuid.uuid4().hex[:8]
+            tmp_pdf = self.cache_dir / f".{safe_key}.{tag}.pdf.tmp"
+            tmp_meta = self.cache_dir / f".{safe_key}.{tag}.meta.tmp"
+            try:
+                tmp_pdf.write_bytes(pdf_bytes)
+                tmp_meta.write_bytes(meta_raw)
+                os.replace(tmp_pdf, pdf_path)
+                os.replace(tmp_meta, meta_path)
+                self._entries[safe_key] = entry_size
+                self._total_bytes += entry_size
+            except Exception:
+                tmp_pdf.unlink(missing_ok=True)
+                tmp_meta.unlink(missing_ok=True)
 
     def count(self) -> int:
         with self._lock:
@@ -155,12 +169,13 @@ def safe_rel_path(raw: str) -> Optional[str]:
     parts = norm.split("/")
     if any(not p or p in (".", "..") or p.startswith(".") or p in IGNORED_DIRS for p in parts):
         return None
-    if parts[-1] in EXCLUDED_FILES:
+    norm_path = "/".join(parts)
+    if parts[-1] in EXCLUDED_FILES or norm_path.lower() == "main.pdf":
         return None
     ext = Path(parts[-1]).suffix.lower()
     if ext not in SAFE_EXTS:
         return None
-    return "/".join(parts)
+    return norm_path
 
 
 def _strip_tex_comments(text: str) -> str:
@@ -174,21 +189,30 @@ def detect_bengali_font() -> Optional[Tuple[str, str, Optional[str]]]:
     _BENGALI_FONT_CHECKED = True
 
     installed = set()
+    bold_families = set()
     fc_list = shutil.which("fc-list")
+    fc_ok = False
     if fc_list:
         try:
             proc = subprocess.run(
-                [fc_list, ":lang=bn", "family"],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
+                [fc_list, ":lang=bn", "family", "style"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )
             if proc.returncode == 0:
+                fc_ok = True
                 for line in (proc.stdout or "").splitlines():
-                    for part in line.split(","):
-                        if part.strip():
-                            installed.add(part.strip().lower())
+                    fam_part, _, style_part = line.partition(":")
+                    has_bold = "bold" in style_part.lower()
+                    for part in fam_part.split(","):
+                        nm = part.strip().lower()
+                        if nm:
+                            installed.add(nm)
+                            if has_bold:
+                                bold_families.add(nm)
         except Exception:
-            pass
+            # Transient fc-list timeout: do not permanently cache None!
+            _BENGALI_FONT_CHECKED = False
 
     font_files: List[str] = []
     search_dirs = [
@@ -206,8 +230,14 @@ def detect_bengali_font() -> Optional[Tuple[str, str, Optional[str]]]:
                 pass
 
     for fam, script_tag, bold_fam, hints in _PREFERRED_BENGALI_FONTS:
-        if fam.lower() in installed or any(h in fn and "ansi" not in fn for h in hints for fn in font_files):
-            bold_ok = bold_fam if (bold_fam and (bold_fam.lower() in installed or os.name == "nt")) else None
+        fam_lo = fam.lower()
+        if fam_lo in installed or any(h in fn and "ansi" not in fn for h in hints for fn in font_files):
+            if bold_fam and (bold_fam.lower() in installed or os.name == "nt"):
+                bold_ok = bold_fam
+            elif fam_lo in bold_families:
+                bold_ok = f"{fam}/B"
+            else:
+                bold_ok = None
             _BENGALI_FONT_CACHE = (fam, script_tag, bold_ok)
             return _BENGALI_FONT_CACHE
 
@@ -266,35 +296,48 @@ def apply_bengali_hook_if_needed(main_tex: Path, work_dir: Path) -> Optional[Pat
         f"\\XeTeXinterchartoks \\lsBnClass 4095={{\\endgroup}}"
     )
     patched = src[: m_doc.start(2)] + hook + src[m_doc.start(2):]
-    staged = work_dir / ".ls_bn_build.tex"
+    # Stage next to main_tex so relative \input{} / \includegraphics{} still resolve for nested main_file!
+    staged = main_tex.parent / ".ls_bn_build.tex"
     staged.write_text(patched, encoding="utf-8")
     return staged
+
+
+def _decode_file_bytes(entry: Dict, rel: str) -> bytes:
+    if entry.get("kind") == "binary":
+        raw_b64 = entry.get("data_base64") or ""
+        if "," in raw_b64 and raw_b64.startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        est_bytes = (len(raw_b64) * 3) // 4
+        if est_bytes > MAX_FILE_BYTES + 4:
+            raise HTTPException(status_code=400, detail=f"File exceeds size limit: {rel}")
+        try:
+            data = base64.b64decode(raw_b64, validate=True)
+        except (binascii.Error, ValueError):
+            raise HTTPException(status_code=400, detail=f"Invalid base64 payload for {rel}")
+    else:
+        data = (entry.get("content_text") or "").encode("utf-8")
+    if len(data) > MAX_FILE_BYTES:
+        raise HTTPException(status_code=400, detail=f"File exceeds size limit: {rel}")
+    return data
+
+
+def compute_authoritative_cache_key(main_file: str, file_entries: List[Tuple[str, bytes]]) -> str:
+    rows = [f"MAIN:{main_file}"]
+    for rel, data in sorted(file_entries, key=lambda x: x[0]):
+        rows.append(f"{rel}:{hashlib.sha256(data).hexdigest()}")
+    return hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()
 
 
 def run_tectonic_isolated(files: List[Dict], main_file: str, source_hash: str) -> Dict:
     t0 = time.time()
     work_dir = Path(tempfile.mkdtemp(prefix="ls_compile_"))
     try:
-        total_bytes = 0
         for f in files:
-            rel = safe_rel_path(f["path"])
-            if not rel:
-                raise HTTPException(status_code=400, detail=f"Invalid file path: {f['path']}")
+            rel = f["path"]
+            data = f["bytes"]
             dest = (work_dir / rel).resolve()
             dest.relative_to(work_dir.resolve())
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if f.get("kind") == "binary":
-                raw_b64 = f.get("data_base64") or ""
-                if "," in raw_b64 and raw_b64.startswith("data:"):
-                    raw_b64 = raw_b64.split(",", 1)[1]
-                data = base64.b64decode(raw_b64)
-            else:
-                data = (f.get("content_text") or "").encode("utf-8")
-            if len(data) > MAX_FILE_BYTES:
-                raise HTTPException(status_code=400, detail=f"File exceeds size limit: {rel}")
-            total_bytes += len(data)
-            if total_bytes > MAX_TOTAL_BYTES:
-                raise HTTPException(status_code=400, detail="Project payload exceeds 40 MB limit")
             dest.write_bytes(data)
 
         main_tex = work_dir / main_file
@@ -304,33 +347,37 @@ def run_tectonic_isolated(files: List[Dict], main_file: str, source_hash: str) -
         staged = apply_bengali_hook_if_needed(main_tex, work_dir)
         target = staged if staged is not None else main_tex
 
+        remaining = max(5.0, float(COMPILE_TIMEOUT_S) - (time.time() - t0))
         kwargs = dict(
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            cwd=str(work_dir), timeout=COMPILE_TIMEOUT_S,
+            cwd=str(main_tex.parent), timeout=remaining,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
-        proc = subprocess.run([TECTONIC_BIN, "-C", "--synctex", str(target), "--outdir", str(work_dir)], **kwargs)
+        proc = subprocess.run([TECTONIC_BIN, "-C", "--synctex", str(target), "--outdir", str(main_tex.parent)], **kwargs)
         if proc.returncode != 0:
             combined = ((proc.stderr or "") + "\n" + (proc.stdout or "")).lower()
-            if any(sig in combined for sig in ("only-cached", "only cached", "not found in cache", "cannot download", "not cached")):
-                proc = subprocess.run([TECTONIC_BIN, "--synctex", str(target), "--outdir", str(work_dir)], **kwargs)
+            rem2 = float(COMPILE_TIMEOUT_S) - (time.time() - t0)
+            if rem2 > 3.0 and any(sig in combined for sig in ("only-cached", "only cached", "not found in cache", "cannot download", "not cached")):
+                kwargs["timeout"] = rem2
+                proc = subprocess.run([TECTONIC_BIN, "--synctex", str(target), "--outdir", str(main_tex.parent)], **kwargs)
 
-        out_pdf = work_dir / f"{target.stem}.pdf"
-        out_sync = work_dir / f"{target.stem}.synctex.gz"
+        out_pdf = main_tex.parent / f"{target.stem}.pdf"
+        out_sync = main_tex.parent / f"{target.stem}.synctex.gz"
         compile_time = round(time.time() - t0, 2)
 
         if proc.returncode == 0 and out_pdf.exists():
             pdf_bytes = out_pdf.read_bytes()
             synctex_bytes = b""
             if out_sync.exists():
-                if staged is not None:
-                    try:
-                        with gzip.open(out_sync, "rt", encoding="utf-8", errors="replace") as gf:
-                            rewritten = gf.read().replace(staged.name, main_tex.name)
-                        synctex_bytes = gzip.compress(rewritten.encode("utf-8"))
-                    except Exception:
-                        synctex_bytes = out_sync.read_bytes()
-                else:
+                try:
+                    with gzip.open(out_sync, "rt", encoding="utf-8", errors="replace") as gf:
+                        rewritten = gf.read()
+                    wd_prefix = str(work_dir.resolve()).replace("\\", "/") + "/"
+                    rewritten = rewritten.replace(str(work_dir.resolve()) + os.sep, "").replace(wd_prefix, "")
+                    if staged is not None:
+                        rewritten = rewritten.replace(staged.name, main_tex.name)
+                    synctex_bytes = gzip.compress(rewritten.encode("utf-8"))
+                except Exception:
                     synctex_bytes = out_sync.read_bytes()
             page_count = 1
             if pdfium is not None:
@@ -374,12 +421,6 @@ class CompilePayload(BaseModel):
 
 
 app = FastAPI(title="LaTeX Studio Compile Worker")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["*"],
-)
 
 
 @app.get("/health")
@@ -393,29 +434,38 @@ def health():
 
 @app.post("/compile")
 def compile_endpoint(payload: CompilePayload, x_worker_secret: str = Header(default="")):
-    if WORKER_SECRET and not hmac.compare_digest(x_worker_secret or "", WORKER_SECRET):
+    # Fail closed unless WORKER_SECRET is configured (or ALLOW_UNAUTH_WORKER=1 explicitly for local tests)
+    if not WORKER_SECRET:
+        if not ALLOW_UNAUTH_WORKER:
+            raise HTTPException(status_code=503, detail="WORKER_SECRET not configured on compile worker")
+    elif not hmac.compare_digest(x_worker_secret or "", WORKER_SECRET):
         raise HTTPException(status_code=401, detail="Invalid worker secret")
 
     main_file = safe_rel_path(payload.main_file)
     if not main_file or Path(main_file).suffix.lower() != ".tex":
         raise HTTPException(status_code=400, detail="Invalid main_file")
 
-    clean_files: List[Dict] = []
+    if not payload.source_hash:
+        raise HTTPException(status_code=400, detail="source_hash is required")
+
+    decoded_files: List[Dict] = []
+    hash_inputs: List[Tuple[str, bytes]] = []
+    total_bytes = 0
     for f in payload.files:
         rel = safe_rel_path(f.path)
         if not rel:
             raise HTTPException(status_code=400, detail=f"Unsafe or disallowed file path: {f.path}")
-        clean_files.append({
-            "path": rel,
-            "kind": f.kind,
-            "content_text": f.content_text,
-            "data_base64": f.data_base64,
-        })
+        raw_bytes = _decode_file_bytes({"kind": f.kind, "content_text": f.content_text, "data_base64": f.data_base64}, rel)
+        total_bytes += len(raw_bytes)
+        if total_bytes > MAX_TOTAL_BYTES:
+            raise HTTPException(status_code=413, detail="Project payload exceeds 35 MB limit")
+        decoded_files.append({"path": rel, "bytes": raw_bytes})
+        hash_inputs.append((rel, raw_bytes))
 
-    if not payload.source_hash:
-        raise HTTPException(status_code=400, detail="source_hash is required")
+    # Authoritative server-computed cache key (includes main_file + real file contents; prevents poisoning)
+    cache_key = compute_authoritative_cache_key(main_file, hash_inputs)
 
-    cached = pdf_cache.get(payload.source_hash)
+    cached = pdf_cache.get(cache_key)
     if cached:
         return {
             "success": True,
@@ -431,8 +481,7 @@ def compile_endpoint(payload: CompilePayload, x_worker_secret: str = Header(defa
     if not acquired:
         raise HTTPException(status_code=503, detail="Compile worker busy; please retry shortly")
     try:
-        # Double-check cache after acquiring semaphore in case an identical job just finished
-        cached = pdf_cache.get(payload.source_hash)
+        cached = pdf_cache.get(cache_key)
         if cached:
             return {
                 "success": True,
@@ -443,7 +492,7 @@ def compile_endpoint(payload: CompilePayload, x_worker_secret: str = Header(defa
                 "synctex_gz_b64": cached["synctex_gz_b64"],
                 "error": "",
             }
-        res = run_tectonic_isolated(clean_files, main_file, payload.source_hash)
+        res = run_tectonic_isolated(decoded_files, main_file, cache_key)
     finally:
         compile_semaphore.release()
 
@@ -457,7 +506,7 @@ def compile_endpoint(payload: CompilePayload, x_worker_secret: str = Header(defa
 
     pdf_bytes = res["pdf_bytes"]
     synctex_b64 = base64.b64encode(res.get("synctex_gz_bytes") or b"").decode("utf-8")
-    pdf_cache.put(payload.source_hash, pdf_bytes, synctex_b64, res["page_count"], res["compile_time"])
+    pdf_cache.put(cache_key, pdf_bytes, synctex_b64, res["page_count"], res["compile_time"])
     return {
         "success": True,
         "cached": False,

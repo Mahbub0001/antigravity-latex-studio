@@ -40,11 +40,22 @@ def test_worker_secret_enforced(monkeypatch):
     assert exc2.value.status_code == 401
 
 
+def test_worker_secret_fail_closed_when_unset(monkeypatch):
+    cs = _load_worker()
+    monkeypatch.setattr(cs, "WORKER_SECRET", "")
+    monkeypatch.setattr(cs, "ALLOW_UNAUTH_WORKER", False)
+    payload = cs.CompilePayload(source_hash="abc", files=[])
+    with pytest.raises(HTTPException) as exc:
+        cs.compile_endpoint(payload, x_worker_secret="")
+    assert exc.value.status_code == 503
+
+
 def test_rejects_unsafe_paths_and_extensions(monkeypatch):
     cs = _load_worker()
     monkeypatch.setattr(cs, "WORKER_SECRET", "")
+    monkeypatch.setattr(cs, "ALLOW_UNAUTH_WORKER", True)
 
-    for bad in ("../evil.tex", "/etc/passwd.tex", ".git/config", "drop.exe", "page.html"):
+    for bad in ("../evil.tex", "/etc/passwd.tex", ".git/config", "drop.exe", "page.html", "main.pdf"):
         payload = cs.CompilePayload(
             source_hash="bad-path",
             main_file="main.tex",
@@ -54,10 +65,25 @@ def test_rejects_unsafe_paths_and_extensions(monkeypatch):
             cs.compile_endpoint(payload, x_worker_secret="")
         assert exc.value.status_code == 400, f"expected 400 for {bad}, got {exc.value.status_code}"
 
+    # Invalid base64 rejected with 400
+    bad_b64 = cs.CompilePayload(
+        source_hash="bad-b64",
+        main_file="main.tex",
+        files=[cs.FileEntry(path="figures/a.png", kind="binary", data_base64="!!!not-base64!!!")],
+    )
+    with pytest.raises(HTTPException) as exc_b64:
+        cs.compile_endpoint(bad_b64, x_worker_secret="")
+    assert exc_b64.value.status_code == 400
+
+    # figures/main.pdf should be allowed
+    assert cs.safe_rel_path("figures/main.pdf") == "figures/main.pdf"
+    assert cs.safe_rel_path("MAIN.PDF") is None
+
 
 def test_lru_cache_hit_skips_subprocess(tmp_path, monkeypatch):
     cs = _load_worker()
     monkeypatch.setattr(cs, "WORKER_SECRET", "")
+    monkeypatch.setattr(cs, "ALLOW_UNAUTH_WORKER", True)
     cs.pdf_cache = cs.LruPdfCache(tmp_path / "cache", max_bytes=10 * 1024 * 1024)
 
     fake_pdf = b"%PDF-1.4\n%fake\n"
@@ -76,11 +102,11 @@ def test_lru_cache_hit_skips_subprocess(tmp_path, monkeypatch):
         }
 
     monkeypatch.setattr(cs, "run_tectonic_isolated", fake_run)
-    payload = cs.CompilePayload(
-        source_hash="hash-1234567890",
-        main_file="main.tex",
-        files=[cs.FileEntry(path="main.tex", kind="text", content_text="\\documentclass{article}\\begin{document}Hello\\end{document}")],
-    )
+    files = [
+        cs.FileEntry(path="main.tex", kind="text", content_text="\\documentclass{article}\\begin{document}Hello\\end{document}"),
+        cs.FileEntry(path="alt.tex", kind="text", content_text="\\documentclass{article}\\begin{document}Alt\\end{document}"),
+    ]
+    payload = cs.CompilePayload(source_hash="hash-1234567890", main_file="main.tex", files=files)
     d1 = cs.compile_endpoint(payload, x_worker_secret="")
     assert d1["success"] is True
     assert d1["cached"] is False
@@ -93,6 +119,24 @@ def test_lru_cache_hit_skips_subprocess(tmp_path, monkeypatch):
     assert base64.b64decode(d2["pdf_base64"]) == fake_pdf
     assert calls["count"] == 1
 
+    # Different main_file with same source_hash must NOT collide in cache
+    payload_alt = cs.CompilePayload(source_hash="hash-1234567890", main_file="alt.tex", files=files)
+    d3 = cs.compile_endpoint(payload_alt, x_worker_secret="")
+    assert d3["cached"] is False
+    assert calls["count"] == 2
+
+
+def test_nested_main_file_bengali_hook_staged_next_to_main(tmp_path, monkeypatch):
+    cs = _load_worker()
+    monkeypatch.setattr(cs, "detect_bengali_font", lambda: ("Noto Sans Bengali", "bng2", None))
+    sub = tmp_path / "paper"
+    sub.mkdir()
+    main_tex = sub / "main.tex"
+    main_tex.write_text("\\documentclass{article}\n\\begin{document}\nবাংলা\n\\end{document}\n", encoding="utf-8")
+    staged = cs.apply_bengali_hook_if_needed(main_tex, tmp_path)
+    assert staged is not None
+    assert staged.parent == sub
+
 
 def test_real_tectonic_compile_with_bengali(tmp_path, monkeypatch):
     import runtime_utils
@@ -103,6 +147,7 @@ def test_real_tectonic_compile_with_bengali(tmp_path, monkeypatch):
 
     cs = _load_worker()
     monkeypatch.setattr(cs, "WORKER_SECRET", "")
+    monkeypatch.setattr(cs, "ALLOW_UNAUTH_WORKER", True)
     monkeypatch.setattr(cs, "TECTONIC_BIN", tectonic_bin)
     cs.pdf_cache = cs.LruPdfCache(tmp_path / "cache", max_bytes=10 * 1024 * 1024)
 
