@@ -6519,7 +6519,7 @@
         await refreshShareMembers();
         const shareUrl = CLOUD_CONFIG.isWebMode
           ? `${window.location.origin}/?cloud=${encodeURIComponent(activeCloudProjectId)}`
-          : `https://antigravity-latex-studio.vercel.app/?cloud=${encodeURIComponent(activeCloudProjectId)}`;
+          : `https://antigravity-latex-studio-henna.vercel.app/?cloud=${encodeURIComponent(activeCloudProjectId)}`;
         document.getElementById('shareLinkInput').value = shareUrl;
         document.getElementById('shareInviteBox').classList.toggle('hidden', activeCloudRole !== 'owner');
         document.getElementById('saveLocalCopyBtn').classList.toggle('hidden', !pureCloudMode || CLOUD_CONFIG.isWebMode || !backendOnline);
