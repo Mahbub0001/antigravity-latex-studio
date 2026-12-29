@@ -71,3 +71,31 @@ test("computeAnchoredZoomScroll keeps cursor point locked during zoom in/out", (
   assert.equal(safe.scrollLeft, 20);
   assert.equal(safe.scrollTop, 40);
 });
+
+test("Yjs diff helpers compute minimal edit and shift cursor cleanly", () => {
+  const src = fs.readFileSync(buildUiPath, "utf8");
+  const m1 = src.match(/function computeMinimalTextDiff[\s\S]*?\n    \}/);
+  const m2 = src.match(/function adjustSelectionForDiff[\s\S]*?\n    \}/);
+  assert.ok(m1 && m2, "Expected Yjs diff helpers in build_ui.py");
+  const { computeMinimalTextDiff, adjustSelectionForDiff } = new Function(`${m1[0]}\n${m2[0]}\nreturn { computeMinimalTextDiff, adjustSelectionForDiff };`)();
+
+  assert.equal(computeMinimalTextDiff("hello", "hello"), null);
+  const dIns = computeMinimalTextDiff("hello world", "hello brave world");
+  assert.deepEqual(dIns, { index: 6, deleteCount: 0, insertText: "brave " });
+  // Cursor after insert shifts right by 6
+  assert.deepEqual(adjustSelectionForDiff(11, 11, dIns), [17, 17]);
+  // Cursor before insert stays put
+  assert.deepEqual(adjustSelectionForDiff(3, 5, dIns), [3, 5]);
+
+  const dDel = computeMinimalTextDiff("abcdef", "af");
+  assert.deepEqual(dDel, { index: 1, deleteCount: 4, insertText: "" });
+  assert.deepEqual(adjustSelectionForDiff(6, 6, dDel), [2, 2]);
+});
+
+test("build_ui.py removes known regression bugs (YText, eagerCount, Koyeb worker copy)", () => {
+  const src = fs.readFileSync(buildUiPath, "utf8");
+  assert.equal(src.includes("new yjsModule.YText()"), false, "Must use deterministic doc.getText('file:...')");
+  assert.equal(src.includes("eagerCount"), false, "Must not reference undefined eagerCount");
+  assert.equal(src.includes("Koyeb worker"), false, "Copy should reference cloud compile worker");
+  assert.equal(src.includes("function isReadOnlyViewer()"), true);
+});

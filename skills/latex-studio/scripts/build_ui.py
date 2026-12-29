@@ -3268,8 +3268,9 @@ __PDF_JS_CORE__
 
     function trapModalFocus(e) {
       if (e.key !== 'Tab') return;
-      const openModal = document.querySelector('.ls-modal-backdrop.flex');
-      if (!openModal) return;
+      const openModals = Array.from(document.querySelectorAll('.ls-modal-backdrop.flex'));
+      if (!openModals.length) return;
+      const openModal = openModals[openModals.length - 1];
       const focusable = Array.from(openModal.querySelectorAll('button:not([disabled]), input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
         .filter((el) => el.offsetParent !== null);
       if (!focusable.length) return;
@@ -3284,7 +3285,77 @@ __PDF_JS_CORE__
       }
     }
 
+    let currentStatusText = 'Ready';
+    let realtimeConnectGen = 0;
+    let currentCloudTitle = '';
+
+    function isReadOnlyViewer() {
+      return !!activeCloudProjectId && activeCloudRole === 'viewer';
+    }
+
+    function computeMinimalTextDiff(prevStr, nextStr) {
+      const a = String(prevStr || '');
+      const b = String(nextStr || '');
+      if (a === b) return null;
+      let start = 0;
+      const minLen = Math.min(a.length, b.length);
+      while (start < minLen && a.charCodeAt(start) === b.charCodeAt(start)) start++;
+      let endA = a.length;
+      let endB = b.length;
+      while (endA > start && endB > start && a.charCodeAt(endA - 1) === b.charCodeAt(endB - 1)) {
+        endA--;
+        endB--;
+      }
+      return { index: start, deleteCount: endA - start, insertText: b.slice(start, endB) };
+    }
+
+    function adjustSelectionForDiff(selStart, selEnd, diff) {
+      if (!diff) return [selStart, selEnd];
+      const delta = diff.insertText.length - diff.deleteCount;
+      const mapPos = (pos) => {
+        if (pos <= diff.index) return pos;
+        if (pos >= diff.index + diff.deleteCount) return pos + delta;
+        return diff.index + diff.insertText.length;
+      };
+      return [Math.max(0, mapPos(selStart)), Math.max(0, mapPos(selEnd))];
+    }
+
+    function copyTextWithFallback(text, onDone) {
+      const val = String(text || '');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(val).then(() => { if (onDone) onDone(); }).catch(() => {
+          _legacyCopyText(val);
+          if (onDone) onDone();
+        });
+      } else {
+        _legacyCopyText(val);
+        if (onDone) onDone();
+      }
+    }
+
+    function _legacyCopyText(val) {
+      const ta = document.createElement('textarea');
+      ta.value = val;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (e) {}
+      document.body.removeChild(ta);
+    }
+
+    function resetProjectTransientUI() {
+      if (autoCompileTimer) { clearTimeout(autoCompileTimer); autoCompileTimer = null; }
+      conflictPaused = false;
+      conflictFilename = null;
+      dismissConflictBanner();
+      dismissErrorDrawer();
+      closeAssetPreview();
+      clearEditorHighlight();
+    }
+
     function setStatusBadge(variant, text, pulse = false) {
+      currentStatusText = text;
       const badge = document.getElementById('statusBadge');
       const statusDot = document.getElementById('statusDot');
       const statusText = document.getElementById('statusText');
@@ -3303,7 +3374,6 @@ __PDF_JS_CORE__
       const dot = document.getElementById('dashBackendDot');
       const lbl = document.getElementById('dashBackendLabel');
       const rootLbl = document.getElementById('dashProjectsRootLabel');
-      const statusText = document.getElementById('statusText');
 
       if (online) {
         let portStr = '';
@@ -3313,13 +3383,13 @@ __PDF_JS_CORE__
         if (healthData && healthData.projects_dir && rootLbl) {
           rootLbl.innerText = healthData.projects_dir;
         }
-        if (statusText && (statusText.innerText === "Backend Offline" || statusText.innerText === "Offline Preview")) {
+        if (currentStatusText === "Backend Offline" || currentStatusText === "Offline Preview") {
           setStatusBadge('', 'Ready', false);
         }
       } else {
         if (dot) dot.className = "ls-dot ls-dot-warning";
         if (lbl) lbl.innerText = "Backend Offline (Static View)";
-        if (statusText && statusText.innerText === "Ready" && currentPdfBase64) {
+        if (currentStatusText === "Ready" && currentPdfBase64) {
           setStatusBadge('warning', 'Offline Preview', false);
         }
       }
@@ -3638,28 +3708,37 @@ __PDF_JS_CORE__
         trapModalFocus(e);
         if ((e.ctrlKey || e.metaKey) && (e.key === 'Enter' || e.key === 's')) {
           e.preventDefault();
-          if (currentView === 'studio') triggerCompile(false);
+          if (currentView === 'studio' && !isReadOnlyViewer()) triggerCompile(false);
         }
         if (e.key === 'Escape') {
-          hideTreeContextMenu();
-          closeAuthModal();
-          closeShareModal();
-          closeRenameModal();
-          closeDeleteModal();
-          closeNewProjectModal();
-          closeEntryModal();
-          closeEntryDeleteModal();
-          dismissErrorDrawer();
+          const ctxMenu = document.getElementById('treeContextMenu');
+          if (ctxMenu && !ctxMenu.classList.contains('hidden')) { hideTreeContextMenu(); return; }
           const menu = document.getElementById('projectSwitcherMenu');
           const btn = document.getElementById('projectSwitcherBtn');
-          if (menu) menu.classList.add('hidden');
-          if (btn) btn.setAttribute('aria-expanded', 'false');
+          if (menu && !menu.classList.contains('hidden')) {
+            menu.classList.add('hidden');
+            if (btn) btn.setAttribute('aria-expanded', 'false');
+            return;
+          }
+          const openModals = document.querySelectorAll('.ls-modal-backdrop.flex');
+          if (openModals.length > 0) {
+            const top = openModals[openModals.length - 1];
+            if (top.id === 'authModal') closeAuthModal();
+            else if (top.id === 'shareModal') closeShareModal();
+            else if (top.id === 'renameModal') closeRenameModal();
+            else if (top.id === 'deleteModal') closeDeleteModal();
+            else if (top.id === 'newProjectModal') closeNewProjectModal();
+            else if (top.id === 'entryModal') closeEntryModal();
+            else if (top.id === 'entryDeleteModal') closeEntryDeleteModal();
+            return;
+          }
+          dismissErrorDrawer();
         }
       });
 
       const el = document.getElementById('latexCode');
       el.addEventListener('input', () => {
-        if (pureCloudMode && activeCloudRole === 'viewer') return;
+        if (isReadOnlyViewer()) return;
         const val = el.value;
         fileContents[activeFile] = val;
         dirtyFiles[activeFile] = true;
@@ -3686,14 +3765,19 @@ __PDF_JS_CORE__
           });
         }
       }, { passive: false });
+      pagesViewportEl.addEventListener('scroll', () => {
+        if (!isProgrammaticZoomScroll) activeZoomAnchor = null;
+      }, { passive: true });
       pagesViewportEl.addEventListener('dblclick', handlePdfDoubleClick);
 
-      window.addEventListener('beforeunload', () => {
-        try { navigator.sendBeacon(`${API_BASE}/api/client-disconnect`); } catch (e) {}
-      });
-      window.addEventListener('pagehide', () => {
-        try { navigator.sendBeacon(`${API_BASE}/api/client-disconnect`); } catch (e) {}
-      });
+      const handlePageUnload = () => {
+        flushPendingCloudSnapshotKeepalive();
+        if (!pureCloudMode && !CLOUD_CONFIG.isWebMode && API_BASE) {
+          try { navigator.sendBeacon(`${API_BASE}/api/client-disconnect`); } catch (e) {}
+        }
+      };
+      window.addEventListener('beforeunload', handlePageUnload);
+      window.addEventListener('pagehide', handlePageUnload);
     }
 
     function scheduleAutoCompile() {
@@ -3798,7 +3882,15 @@ __PDF_JS_CORE__
       document.getElementById('projectsDashboardView').classList.add('hidden');
       document.getElementById('studioView').classList.remove('hidden');
 
-      if (projId && (pureCloudMode || projId.toLowerCase() !== String(currentProjectId).toLowerCase())) {
+      if (!projId) {
+        updateStudioProjectHeader();
+        return;
+      }
+      if (pureCloudMode && activeCloudProjectId && String(projId) === String(activeCloudProjectId)) {
+        updateStudioProjectHeader();
+        return;
+      }
+      if (pureCloudMode || projId.toLowerCase() !== String(currentProjectId).toLowerCase()) {
         await switchProject(projId, { forceReload: true });
       } else {
         updateStudioProjectHeader();
@@ -3812,8 +3904,14 @@ __PDF_JS_CORE__
     }
 
     function updateStudioProjectHeader() {
-      const p = projectsList.find(x => x.id.toLowerCase() === String(currentProjectId).toLowerCase());
       const titleElem = document.getElementById('studioProjectTitle');
+      if (pureCloudMode && activeCloudProjectId) {
+        titleElem.innerText = currentCloudTitle || 'Cloud Project';
+        titleElem.title = currentCloudTitle || activeCloudProjectId;
+        renderProjectSwitcherList();
+        return;
+      }
+      const p = projectsList.find(x => x.id.toLowerCase() === String(currentProjectId).toLowerCase());
       if (p) {
         currentProjectId = p.id;
         titleElem.innerText = p.name;
@@ -3838,12 +3936,26 @@ __PDF_JS_CORE__
     function renderProjectSwitcherList() {
       const container = document.getElementById('projectSwitcherList');
       if (!container) return;
-      if (!projectsList || projectsList.length === 0) {
+      const hasLocal = projectsList && projectsList.length > 0;
+      const hasCloud = cloudProjectsList && cloudProjectsList.length > 0;
+      if (!hasLocal && !hasCloud) {
         container.innerHTML = '<div style="padding:14px; font-size:11.5px; color:var(--text-muted); text-align:center;">No projects discovered yet.</div>';
         return;
       }
-      container.innerHTML = projectsList.map(p => {
-        const active = p.id.toLowerCase() === String(currentProjectId).toLowerCase();
+      const cloudHtml = (cloudProjectsList || []).map(cp => {
+        const active = pureCloudMode && String(activeCloudProjectId) === String(cp.id);
+        return `
+          <button role="menuitem" data-cid="${escapeHtml(cp.id)}" onclick="selectCloudFromSwitcher(this.dataset.cid)" class="ls-switcher-item${active ? ' is-active' : ''}">
+            <div style="min-width:0; flex:1;">
+              <div class="ls-switcher-item-name">${escapeHtml(cp.title)}</div>
+              <div class="ls-switcher-item-meta">Cloud &bull; ${escapeHtml(cp.role || 'member')}</div>
+            </div>
+            <span class="ls-page-pill">r${cp.cloud_revision || 1}</span>
+          </button>
+        `;
+      }).join('');
+      const localHtml = (projectsList || []).map(p => {
+        const active = !pureCloudMode && p.id.toLowerCase() === String(currentProjectId).toLowerCase();
         return `
           <button role="menuitem" data-proj-id="${escapeHtml(p.id)}" onclick="selectFromSwitcher(this.dataset.projId)" class="ls-switcher-item${active ? ' is-active' : ''}">
             <div style="min-width:0; flex:1;">
@@ -3854,6 +3966,15 @@ __PDF_JS_CORE__
           </button>
         `;
       }).join('');
+      container.innerHTML = cloudHtml + localHtml;
+    }
+
+    async function selectCloudFromSwitcher(cloudId) {
+      const menu = document.getElementById('projectSwitcherMenu');
+      const btn = document.getElementById('projectSwitcherBtn');
+      if (menu) menu.classList.add('hidden');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+      await openCloudProjectDirect(cloudId);
     }
 
     async function selectFromSwitcher(projId) {
@@ -3864,21 +3985,22 @@ __PDF_JS_CORE__
       await switchToStudioView(projId);
     }
 
-    function renderProjectsDashboard(list) {
+    function renderProjectsDashboard(list, cloudListOverride = null) {
       const tbody = document.getElementById('projectsTableBody');
       const emptyState = document.getElementById('projectsEmptyState');
       const countBadge = document.getElementById('dashProjectCountBadge');
+      const cList = cloudListOverride !== null ? cloudListOverride : (cloudProjectsList || []);
 
-      countBadge.innerText = list.length + (cloudProjectsList ? cloudProjectsList.length : 0);
+      countBadge.innerText = list.length + cList.length;
 
-      if ((!list || list.length === 0) && (!cloudProjectsList || cloudProjectsList.length === 0)) {
+      if ((!list || list.length === 0) && cList.length === 0) {
         tbody.innerHTML = '';
         emptyState.classList.remove('hidden');
         return;
       }
 
       emptyState.classList.add('hidden');
-      const cloudRows = (cloudProjectsList || []).map(cp => {
+      const cloudRows = cList.map(cp => {
         const roleLabel = cp.role === 'owner' ? 'Owner' : `Shared · ${cp.role}`;
         return `
         <tr>
@@ -3956,21 +4078,31 @@ __PDF_JS_CORE__
 
     function onSearchProjects(query) {
       const q = query.toLowerCase().trim();
-      if (!q) { renderProjectsDashboard(projectsList); return; }
+      if (!q) { renderProjectsDashboard(projectsList, cloudProjectsList); return; }
       const filtered = projectsList.filter(p =>
         String(p.name || '').toLowerCase().includes(q) ||
         String(p.id || '').toLowerCase().includes(q) ||
         String(p.workspace || '').toLowerCase().includes(q) ||
         String(p.doc_class || '').toLowerCase().includes(q)
       );
-      renderProjectsDashboard(filtered);
+      const filteredCloud = (cloudProjectsList || []).filter(cp =>
+        String(cp.title || '').toLowerCase().includes(q) ||
+        String(cp.owner_username || '').toLowerCase().includes(q) ||
+        String(cp.doc_class || '').toLowerCase().includes(q)
+      );
+      renderProjectsDashboard(filtered, filteredCloud);
     }
 
     async function refreshProjectsDashboard() {
       await fetchProjectsList();
+      if (cloudSession && cloudSession.access_token) await fetchCloudProjectsList();
     }
 
     function triggerRenameFromHeader() {
+      if (pureCloudMode) {
+        showToast('Cloud Project', 'Use local copy or create new project to rename cloud title.', false);
+        return;
+      }
       const p = projectsList.find(x => x.id.toLowerCase() === String(currentProjectId).toLowerCase());
       openRenameModal(currentProjectId, p ? p.name : currentProjectId);
     }
@@ -4043,6 +4175,15 @@ __PDF_JS_CORE__
               await switchProject(projectsList[0].id, { forceReload: true });
               switchToStudioView(projectsList[0].id);
             } else {
+              disconnectRealtimeChannel();
+              resetProjectTransientUI();
+              currentProjectId = '';
+              activeCloudProjectId = null;
+              projectFiles = [];
+              fileContents = {};
+              projectTree = [];
+              currentPdfBase64 = '';
+              currentPdfHash = '';
               showProjectsDashboard();
             }
           }
@@ -4322,8 +4463,8 @@ __PDF_JS_CORE__
 
         existingContainers.forEach((c) => pageObserver.observe(c));
       } else {
-        for (let p = eagerCount + 1; p <= numPages; p++) {
-          await renderSinglePage(p, targetWidth, gen);
+        for (let p = 1; p <= numPages; p++) {
+          if (!eagerSet.has(p)) await renderSinglePage(p, targetWidth, gen);
         }
       }
     }
@@ -4511,6 +4652,10 @@ __PDF_JS_CORE__
         });
         sidebar.addEventListener('drop', async (e) => {
           clearTreeDropIndicators();
+          if (isReadOnlyViewer()) {
+            showToast('View Only', 'Viewers cannot modify or upload files.', false);
+            return;
+          }
           const folderRow = e.target && e.target.closest ? e.target.closest('.ls-tree-row[data-node-type="dir"]') : null;
           // Empty area drop always targets root (''), folder row drop targets that folder!
           const targetFolder = folderRow ? (folderRow.dataset.path || '') : '';
@@ -4685,7 +4830,7 @@ __PDF_JS_CORE__
       selectedFolder = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
       if (editable) {
         closeAssetPreview();
-        if (fileContents[filePath] === undefined && backendOnline) {
+        if (!pureCloudMode && fileContents[filePath] === undefined && backendOnline) {
           await switchProject(currentProjectId, { forceReload: true });
         }
         switchTab(filePath);
@@ -4765,26 +4910,33 @@ __PDF_JS_CORE__
       head.textContent = target.type === 'root' ? 'Project Root (/)' : target.path;
       menu.appendChild(head);
 
+      const ro = isReadOnlyViewer();
       if (target.type === 'root') {
-        addBtn('New File', icFile, () => openCreateFileModal(''));
-        addBtn('New Folder', icFolder, () => openCreateFolderModal(''));
-        addSep();
-        addBtn('Upload Files', icUpload, () => triggerAssetUpload(''));
-        addBtn('Upload Folder', icFolder, () => triggerFolderUpload(''));
-        addSep();
+        if (!ro) {
+          addBtn('New File', icFile, () => openCreateFileModal(''));
+          if (!pureCloudMode) addBtn('New Folder', icFolder, () => openCreateFolderModal(''));
+          addSep();
+          addBtn('Upload Files', icUpload, () => triggerAssetUpload(''));
+          addBtn('Upload Folder', icFolder, () => triggerFolderUpload(''));
+          addSep();
+        }
         addBtn('Refresh Tree', icRefresh, () => refreshProjectTree());
       } else if (target.type === 'dir') {
-        addBtn('New File Here', icFile, () => openCreateFileModal(target.path));
-        addBtn('New Subfolder', icFolder, () => openCreateFolderModal(target.path));
-        addSep();
-        addBtn('Upload Files Here', icUpload, () => triggerAssetUpload(target.path));
-        addBtn('Upload Folder Here', icFolder, () => triggerFolderUpload(target.path));
-        addSep();
-        addBtn('Rename', icRename, () => openRenameEntryModal(target.path));
-        if (target.path.includes('/')) {
-          addBtn('Move to Root', icMove, () => moveEntryToFolder(target.path, ''));
+        if (!ro) {
+          addBtn('New File Here', icFile, () => openCreateFileModal(target.path));
+          if (!pureCloudMode) addBtn('New Subfolder', icFolder, () => openCreateFolderModal(target.path));
+          addSep();
+          addBtn('Upload Files Here', icUpload, () => triggerAssetUpload(target.path));
+          addBtn('Upload Folder Here', icFolder, () => triggerFolderUpload(target.path));
+          addSep();
+          addBtn('Rename', icRename, () => openRenameEntryModal(target.path));
+          if (target.path.includes('/')) {
+            addBtn('Move to Root', icMove, () => moveEntryToFolder(target.path, ''));
+          }
+          addBtn('Delete Folder', icDelete, () => openDeleteEntryModal(target.path), true);
+        } else {
+          addBtn('Refresh Tree', icRefresh, () => refreshProjectTree());
         }
-        addBtn('Delete Folder', icDelete, () => openDeleteEntryModal(target.path), true);
       } else {
         if (target.editable || target.kind === 'image' || target.kind === 'pdf') {
           addBtn(target.editable ? 'Open in Editor' : 'Preview', icFile, () => onTreeFileClick(target.path, target.kind, target.size, target.editable));
@@ -4796,19 +4948,18 @@ __PDF_JS_CORE__
             const snippet = (target.kind === 'image' || target.kind === 'pdf')
               ? `\\includegraphics[width=\\linewidth]{${target.path}}`
               : target.path;
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-              navigator.clipboard.writeText(snippet).catch(() => {});
-            }
-            showToast('Copied!', snippet, false);
+            copyTextWithFallback(snippet, () => showToast('Copied!', snippet, false));
           }
         );
-        addSep();
-        addBtn('Rename', icRename, () => openRenameEntryModal(target.path));
-        if (target.path.includes('/')) {
-          addBtn('Move to Root', icMove, () => moveEntryToFolder(target.path, ''));
-        }
-        if (target.path !== 'main.tex') {
-          addBtn('Delete', icDelete, () => openDeleteEntryModal(target.path), true);
+        if (!ro) {
+          addSep();
+          addBtn('Rename', icRename, () => openRenameEntryModal(target.path));
+          if (target.path.includes('/')) {
+            addBtn('Move to Root', icMove, () => moveEntryToFolder(target.path, ''));
+          }
+          if (target.path !== 'main.tex') {
+            addBtn('Delete', icDelete, () => openDeleteEntryModal(target.path), true);
+          }
         }
       }
 
@@ -4822,13 +4973,57 @@ __PDF_JS_CORE__
       menu.style.top = Math.min(Math.max(8, e.clientY), maxY) + 'px';
     }
 
+    function _remapPrefixedPaths(oldP, newP) {
+      const remapDict = (dict) => {
+        const out = {};
+        for (const k of Object.keys(dict)) {
+          if (k === oldP) out[newP] = dict[k];
+          else if (k.startsWith(oldP + '/')) out[newP + k.slice(oldP.length)] = dict[k];
+          else out[k] = dict[k];
+        }
+        return out;
+      };
+      fileContents = remapDict(fileContents);
+      diskHashes = remapDict(diskHashes);
+      dirtyFiles = remapDict(dirtyFiles);
+      if (activeFile === oldP) activeFile = newP;
+      else if (activeFile.startsWith(oldP + '/')) activeFile = newP + activeFile.slice(oldP.length);
+      document.getElementById('currentFileNameBadge').innerText = activeFile;
+      if (activeAssetPath === oldP) activeAssetPath = newP;
+      else if (activeAssetPath && activeAssetPath.startsWith(oldP + '/')) activeAssetPath = newP + activeAssetPath.slice(oldP.length);
+      if (activeAssetPath) {
+        const pathEl = document.getElementById('assetPreviewPath');
+        if (pathEl) pathEl.textContent = activeAssetPath;
+      }
+      if (selectedFolder === oldP) selectedFolder = newP;
+      else if (selectedFolder.startsWith(oldP + '/')) selectedFolder = newP + selectedFolder.slice(oldP.length);
+    }
+
     async function moveEntryToFolder(sourcePath, targetFolder) {
+      if (isReadOnlyViewer()) { showToast('View Only', 'Viewers cannot move files.', false); return; }
+      if (!sourcePath) return;
+      const dest = (targetFolder || '').replace(/\\\\/g, '/').replace(/^\\/+|\\/+$/g, '');
+      if (pureCloudMode && activeCloudProjectId) {
+        try {
+          const data = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/entries/move`, {
+            method: 'POST',
+            body: JSON.stringify({ source_path: sourcePath, target_folder: dest }),
+          });
+          activeCloudRevision = data.cloud_revision || activeCloudRevision;
+          _remapPrefixedPaths(data.old_path, data.new_path);
+          if (dest) expandedFolders.add(dest);
+          await refreshProjectTree();
+          renderEditorTabs();
+          showToast('Moved!', `${data.old_path} → ${dest ? dest + '/' : 'root'}`, false);
+        } catch (err) {
+          showErrorDrawer('Move failed: ' + err.message);
+        }
+        return;
+      }
       if (!backendOnline) {
         showErrorDrawer("Backend server offline. Start LaTeX Studio server to move files or folders.");
         return;
       }
-      if (!sourcePath) return;
-      const dest = (targetFolder || '').replace(/\\\\/g, '/').replace(/^\\/+|\\/+$/g, '');
       try {
         const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/entries/move`, {
           method: 'POST',
@@ -4842,41 +5037,11 @@ __PDF_JS_CORE__
         projectTree = data.tree || projectTree;
         currentTreeHash = data.tree_hash || currentTreeHash;
         projectFiles = data.files || projectFiles;
-
-        // Remap cached open buffers / hashes / dirty flags cleanly for single file OR moved folder subtree
-        const oldP = data.old_path;
-        const newP = data.new_path;
-        const remapDict = (dict) => {
-          const out = {};
-          for (const k of Object.keys(dict)) {
-            if (k === oldP) out[newP] = dict[k];
-            else if (k.startsWith(oldP + '/')) out[newP + k.slice(oldP.length)] = dict[k];
-            else out[k] = dict[k];
-          }
-          return out;
-        };
-        fileContents = remapDict(fileContents);
-        diskHashes = remapDict(diskHashes);
-        dirtyFiles = remapDict(dirtyFiles);
-
-        if (activeFile === oldP) activeFile = newP;
-        else if (activeFile.startsWith(oldP + '/')) activeFile = newP + activeFile.slice(oldP.length);
-        document.getElementById('currentFileNameBadge').innerText = activeFile;
-
-        if (activeAssetPath === oldP) activeAssetPath = newP;
-        else if (activeAssetPath && activeAssetPath.startsWith(oldP + '/')) activeAssetPath = newP + activeAssetPath.slice(oldP.length);
-        if (activeAssetPath) {
-          const pathEl = document.getElementById('assetPreviewPath');
-          if (pathEl) pathEl.textContent = activeAssetPath;
-        }
-
-        if (selectedFolder === oldP) selectedFolder = newP;
-        else if (selectedFolder.startsWith(oldP + '/')) selectedFolder = newP + selectedFolder.slice(oldP.length);
-
+        _remapPrefixedPaths(data.old_path, data.new_path);
         if (dest) expandedFolders.add(dest);
         renderEditorTabs();
         renderFileTree();
-        showToast('Moved!', `${oldP} → ${dest ? dest + '/' : 'root'}`, false);
+        showToast('Moved!', `${data.old_path} → ${dest ? dest + '/' : 'root'}`, false);
       } catch (err) {
         showErrorDrawer('Move failed: ' + err.message);
       }
@@ -4947,19 +5112,23 @@ __PDF_JS_CORE__
     function copyIncludeGraphics() {
       if (!activeAssetPath) return;
       const snippet = `\\includegraphics[width=\\linewidth]{${activeAssetPath}}`;
-      const done = () => showToast("Copied LaTeX Snippet!", snippet, false);
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(snippet).then(done).catch(() => {});
-      } else {
-        done();
-      }
+      copyTextWithFallback(snippet, () => showToast("Copied LaTeX Snippet!", snippet, false));
     }
 
     async function refreshProjectTree() {
       if (pureCloudMode && activeCloudProjectId) {
         try {
           const data = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}`);
+          const textFiles = (data.files || []).filter((f) => f.kind === 'text');
+          projectFiles = textFiles.map((f) => f.path);
           projectTree = buildTreeFromCloudFiles(data.files || []);
+          for (const f of textFiles) {
+            if (!dirtyFiles[f.path]) {
+              fileContents[f.path] = f.content_text || '';
+              diskHashes[f.path] = f.sha256 || '';
+            }
+          }
+          renderEditorTabs();
           renderFileTree();
         } catch (err) {}
         return;
@@ -5014,11 +5183,46 @@ __PDF_JS_CORE__
     }
 
     async function submitEntryModal() {
+      if (isReadOnlyViewer()) { showToast('View Only', 'Viewers cannot modify files.', false); return; }
       const val = document.getElementById('entryModalInput').value.trim();
       if (!val) return showErrorDrawer("Please enter a valid name or path.");
       const btn = document.getElementById('submitEntryModalBtn');
       btn.disabled = true;
       try {
+        if (pureCloudMode && activeCloudProjectId) {
+          if (entryModalState.mode === 'file') {
+            const data = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/entries/create`, {
+              method: 'POST',
+              body: JSON.stringify({ path: val, content_text: '' }),
+            });
+            activeCloudRevision = data.cloud_revision || activeCloudRevision;
+            fileContents[data.path] = '';
+            diskHashes[data.path] = data.sha256 || '';
+            if (!projectFiles.includes(data.path)) projectFiles.push(data.path);
+            const parts = data.path.split('/');
+            if (parts.length > 1) expandedFolders.add(parts.slice(0, -1).join('/'));
+            await refreshProjectTree();
+            closeEntryModal();
+            closeAssetPreview();
+            switchTab(data.path);
+            showToast("File Created!", data.path, false);
+          } else if (entryModalState.mode === 'folder') {
+            showToast('Cloud Folders', 'Create a file inside a folder path like sections/intro.tex.', false);
+            closeEntryModal();
+          } else if (entryModalState.mode === 'rename') {
+            const data = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/entries/rename`, {
+              method: 'POST',
+              body: JSON.stringify({ old_path: entryModalState.path, new_name: val }),
+            });
+            activeCloudRevision = data.cloud_revision || activeCloudRevision;
+            _remapPrefixedPaths(data.old_path, data.new_path);
+            await refreshProjectTree();
+            closeEntryModal();
+            renderEditorTabs();
+            showToast("Renamed!", `${data.old_path} → ${data.new_path}`, false);
+          }
+          return;
+        }
         if (entryModalState.mode === 'file') {
           const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/files/create`, {
             method: 'POST',
@@ -5065,20 +5269,7 @@ __PDF_JS_CORE__
           projectTree = data.tree || projectTree;
           currentTreeHash = data.tree_hash || currentTreeHash;
           projectFiles = data.files || projectFiles;
-          if (fileContents[data.old_path] !== undefined) {
-            fileContents[data.new_path] = fileContents[data.old_path];
-            delete fileContents[data.old_path];
-            diskHashes[data.new_path] = diskHashes[data.old_path] || '';
-            delete diskHashes[data.old_path];
-          }
-          if (activeFile === data.old_path) {
-            activeFile = data.new_path;
-            document.getElementById('currentFileNameBadge').innerText = activeFile;
-          }
-          if (activeAssetPath === data.old_path) {
-            activeAssetPath = data.new_path;
-            document.getElementById('assetPreviewPath').textContent = data.new_path;
-          }
+          _remapPrefixedPaths(data.old_path, data.new_path);
           closeEntryModal();
           renderEditorTabs();
           renderFileTree();
@@ -5102,31 +5293,52 @@ __PDF_JS_CORE__
     }
 
     async function submitEntryDelete() {
+      if (isReadOnlyViewer()) { showToast('View Only', 'Viewers cannot delete files.', false); return; }
       if (!entryDeleteTarget) return;
+      const targetDel = entryDeleteTarget;
       const btn = document.getElementById('submitEntryDeleteBtn');
       btn.disabled = true;
+      const _purgeDeletedPrefix = (p) => {
+        Object.keys(fileContents).forEach((k) => { if (k === p || k.startsWith(p + '/')) delete fileContents[k]; });
+        Object.keys(dirtyFiles).forEach((k) => { if (k === p || k.startsWith(p + '/')) delete dirtyFiles[k]; });
+        Object.keys(diskHashes).forEach((k) => { if (k === p || k.startsWith(p + '/')) delete diskHashes[k]; });
+        if (activeAssetPath === p || (activeAssetPath && activeAssetPath.startsWith(p + '/'))) closeAssetPreview();
+      };
       try {
+        if (pureCloudMode && activeCloudProjectId) {
+          const data = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/entries/delete`, {
+            method: 'POST',
+            body: JSON.stringify({ path: targetDel }),
+          });
+          activeCloudRevision = data.cloud_revision || activeCloudRevision;
+          _purgeDeletedPrefix(targetDel);
+          await refreshProjectTree();
+          if (activeFile === targetDel || activeFile.startsWith(targetDel + '/')) {
+            switchTab(projectFiles.includes('main.tex') ? 'main.tex' : (projectFiles[0] || 'main.tex'));
+          }
+          closeEntryDeleteModal();
+          renderEditorTabs();
+          showToast("Deleted", targetDel, false);
+          return;
+        }
         const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(currentProjectId)}/entries/delete`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: entryDeleteTarget })
+          body: JSON.stringify({ path: targetDel })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || 'Delete failed');
         projectTree = data.tree || projectTree;
         currentTreeHash = data.tree_hash || currentTreeHash;
         projectFiles = data.files || projectFiles;
-        if (activeAssetPath === entryDeleteTarget) closeAssetPreview();
-        if (activeFile === entryDeleteTarget) {
+        _purgeDeletedPrefix(targetDel);
+        if (activeFile === targetDel || activeFile.startsWith(targetDel + '/')) {
           switchTab(projectFiles.includes('main.tex') ? 'main.tex' : (projectFiles[0] || 'main.tex'));
         }
-        delete fileContents[entryDeleteTarget];
-        delete dirtyFiles[entryDeleteTarget];
-        delete diskHashes[entryDeleteTarget];
         closeEntryDeleteModal();
         renderEditorTabs();
         renderFileTree();
-        showToast("Deleted", entryDeleteTarget, false);
+        showToast("Deleted", targetDel, false);
       } catch (err) {
         showErrorDrawer(err.message);
       } finally {
@@ -5221,11 +5433,44 @@ __PDF_JS_CORE__
     }
 
     async function uploadEntriesToProject(items, targetFolder) {
+      if (isReadOnlyViewer()) { showToast('View Only', 'Viewers cannot upload files.', false); return; }
+      const folder = (targetFolder || '').replace(/\\\\/g, '/').replace(/^\\/+|\\/+$/g, '');
+      if (pureCloudMode && activeCloudProjectId) {
+        try {
+          const payloadFiles = [];
+          for (const it of items) {
+            const b64 = await readFileAsBase64(it.file);
+            const relBase = String(it.relativePath || it.file.name).replace(/\\\\/g, '/').replace(/^\\/+/, '');
+            const fullPath = folder ? `${folder}/${relBase}` : relBase;
+            payloadFiles.push({ path: fullPath, data_base64: b64 });
+          }
+          const data = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/files/upload`, {
+            method: 'POST',
+            body: JSON.stringify({ files: payloadFiles }),
+          });
+          activeCloudRevision = data.cloud_revision || activeCloudRevision;
+          if (folder) { expandedFolders.add(folder); selectedFolder = folder; }
+          if (data.saved && data.saved.length) {
+            data.saved.forEach((s) => {
+              const p = typeof s === 'string' ? s : s.path;
+              const parts = String(p || '').split('/');
+              if (parts.length > 1) expandedFolders.add(parts.slice(0, -1).join('/'));
+            });
+            showToast(`Uploaded ${data.saved.length} item${data.saved.length > 1 ? 's' : ''}`, 'Synced to cloud project.', false);
+          }
+          if (data.skipped && data.skipped.length) {
+            showErrorDrawer(`Skipped restricted or oversized files: ${data.skipped.join(', ')}`);
+          }
+          await refreshProjectTree();
+        } catch (err) {
+          showErrorDrawer("Cloud upload failed: " + err.message);
+        }
+        return;
+      }
       if (!backendOnline) {
         showErrorDrawer("Backend server offline. Start LaTeX Studio server to upload files or folders.");
         return;
       }
-      const folder = (targetFolder || '').replace(/\\\\/g, '/').replace(/^\\/+|\\/+$/g, '');
       try {
         const payloadFiles = [];
         for (const it of items) {
@@ -5470,6 +5715,7 @@ __PDF_JS_CORE__
     let zoomRenderTimer = null;
     let activeZoomAnchor = null;
     let zoomAnchorResetTimer = null;
+    let isProgrammaticZoomScroll = false;
 
     function rePinZoomAnchor(viewport, anchor) {
       if (!viewport || !anchor || !anchor.pageNum) return;
@@ -5480,8 +5726,10 @@ __PDF_JS_CORE__
       if (ra.width <= 0 || ra.height <= 0) return;
       const nextLeft = viewport.scrollLeft + ((ra.left + anchor.u * ra.width) - anchor.ax);
       const nextTop = viewport.scrollTop + ((ra.top + anchor.v * ra.height) - anchor.ay);
+      isProgrammaticZoomScroll = true;
       viewport.scrollLeft = Math.max(0, nextLeft);
       viewport.scrollTop = Math.max(0, nextTop);
+      requestAnimationFrame(() => { isProgrammaticZoomScroll = false; });
     }
 
     function captureOrReuseZoomAnchor(viewport, clientX, clientY) {
@@ -5496,8 +5744,10 @@ __PDF_JS_CORE__
       if (!found) return null;
       const c = found.el.closest('.pdf-page-container');
       const pageNum = parseInt((c && c.dataset.pageNum) || '1', 10);
-      const u = found.rect.width > 0 ? (found.ax - found.rect.left) / found.rect.width : 0.5;
-      const v = found.rect.height > 0 ? (found.ay - found.rect.top) / found.rect.height : 0.5;
+      const rawU = found.rect.width > 0 ? (found.ax - found.rect.left) / found.rect.width : 0.5;
+      const rawV = found.rect.height > 0 ? (found.ay - found.rect.top) / found.rect.height : 0.5;
+      const u = Math.max(0, Math.min(1, rawU));
+      const v = Math.max(0, Math.min(1, rawV));
       activeZoomAnchor = { pageNum, u, v, ax: found.ax, ay: found.ay };
       return activeZoomAnchor;
     }
@@ -5531,6 +5781,7 @@ __PDF_JS_CORE__
       if (!opts.fromAutoFit) pdfAutoFit = false;
       const clamped = clampZoom(newPercent);
       const prevZoom = currentZoom;
+      if (Math.abs(clamped - prevZoom) <= 0.01 && !opts.force) return;
       currentZoom = clamped;
       const zoomInput = document.getElementById('zoomInput');
       if (zoomInput) zoomInput.value = Math.round(currentZoom);
@@ -5538,8 +5789,11 @@ __PDF_JS_CORE__
       const viewport = document.getElementById('pagesViewport');
       let anchor = null;
       if (viewport && Math.abs(currentZoom - prevZoom) > 0.01) {
-        anchor = captureOrReuseZoomAnchor(viewport, opts.anchorClientX, opts.anchorClientY);
+        if (!opts.fromAutoFit) {
+          anchor = captureOrReuseZoomAnchor(viewport, opts.anchorClientX, opts.anchorClientY);
+        }
         const targetWidth = Math.round((firstPageUnscaledWidth || 595) * (currentZoom / 100));
+        const scaleRatio = targetWidth / (firstPageUnscaledWidth || 595);
         const containers = viewport.querySelectorAll('.pdf-page-container');
         containers.forEach((c) => {
           const pNum = parseInt(c.dataset.pageNum || '1', 10);
@@ -5559,10 +5813,11 @@ __PDF_JS_CORE__
           if (textLayer) {
             textLayer.style.width = targetWidth + 'px';
             textLayer.style.height = h + 'px';
+            textLayer.style.setProperty('--scale-factor', String(scaleRatio));
           }
         });
         void viewport.offsetHeight;
-        if (anchor) {
+        if (anchor && !opts.fromAutoFit) {
           rePinZoomAnchor(viewport, anchor);
         }
       }
@@ -5573,10 +5828,10 @@ __PDF_JS_CORE__
       if (zoomRenderTimer) clearTimeout(zoomRenderTimer);
       if (opts.deferRender) {
         zoomRenderTimer = setTimeout(() => {
-          renderAllPages(activeZoomAnchor);
+          renderAllPages(opts.fromAutoFit ? null : activeZoomAnchor);
         }, 120);
       } else {
-        renderAllPages(anchor || activeZoomAnchor);
+        renderAllPages(opts.fromAutoFit ? null : (anchor || activeZoomAnchor));
       }
     }
 
@@ -5600,7 +5855,7 @@ __PDF_JS_CORE__
       if (zoomDebounceTimer) clearTimeout(zoomDebounceTimer);
       const num = parseInt(val, 10);
       if (!isNaN(num)) setExactZoom(num, false);
-      else document.getElementById('zoomInput').value = currentZoom;
+      else document.getElementById('zoomInput').value = Math.round(currentZoom);
     }
 
     function fitWidth(preserveScroll = false) {
@@ -5635,6 +5890,9 @@ __PDF_JS_CORE__
     }
 
     function switchTab(fileName) {
+      if (activeCloudProjectId && dirtyFiles[activeFile] && !isReadOnlyViewer()) {
+        flushPendingCloudSnapshot();
+      }
       activeFile = fileName;
       if (activeAssetPath) closeAssetPreview();
       document.getElementById('currentFileNameBadge').innerText = fileName;
@@ -5644,6 +5902,11 @@ __PDF_JS_CORE__
       updateLineNumbers();
       syncScroll();
       renderFileTree();
+      if (activeCloudChannel && cloudSession && cloudSession.username) {
+        try {
+          activeCloudChannel.track({ username: cloudSession.username, role: activeCloudRole, activeFile });
+        } catch (e) {}
+      }
     }
 
     function updateLineNumbers() {
@@ -5986,8 +6249,10 @@ __PDF_JS_CORE__
 
     async function triggerCompile(isAuto = false, force = false) {
       if (pureCloudMode && activeCloudProjectId) {
-        if (activeCloudRole === 'viewer' || isCompiling) return;
+        if (isReadOnlyViewer()) return;
+        if (isCompiling) { pendingCompile = true; return; }
         isCompiling = true;
+        pendingCompile = false;
         const btn = document.getElementById('recompileBtn');
         const timeReadout = document.getElementById('compileTime');
         const progressLine = document.getElementById('compileProgressLine');
@@ -5997,11 +6262,28 @@ __PDF_JS_CORE__
         progressLine.classList.remove('hidden');
         livePill.classList.remove('hidden');
         livePill.classList.add('flex');
+        const curCode = document.getElementById('latexCode').value;
+        fileContents[activeFile] = curCode;
+        const snapPayload = [];
+        const dirtySnap = {};
+        const pathsToPush = new Set([activeFile, ...Object.keys(dirtyFiles).filter((k) => dirtyFiles[k])]);
+        pathsToPush.forEach((p) => {
+          const content = fileContents[p] !== undefined ? fileContents[p] : '';
+          snapPayload.push({ path: p, content_text: content });
+          dirtySnap[p] = content;
+        });
         try {
-          await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/files/snapshot`, {
-            method: 'POST',
-            body: JSON.stringify({ files: [{ path: activeFile, content_text: document.getElementById('latexCode').value }] }),
-          });
+          if (snapPayload.length) {
+            const snapRes = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/files/snapshot`, {
+              method: 'POST',
+              body: JSON.stringify({ files: snapPayload }),
+            });
+            activeCloudRevision = snapRes.cloud_revision || activeCloudRevision;
+            Object.keys(dirtySnap).forEach((p) => {
+              if (fileContents[p] === dirtySnap[p]) dirtyFiles[p] = false;
+            });
+            updateDirtyUI();
+          }
           const data = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/compile`, { method: 'POST' });
           if (data.success && data.pdf_base64) {
             currentPdfBase64 = data.pdf_base64;
@@ -6009,6 +6291,7 @@ __PDF_JS_CORE__
             await renderPdfFromBase64(currentPdfBase64, true);
             timeReadout.innerHTML = `&#10003; ${data.compile_time || 0}s${data.cached ? ' (cached)' : ''}`;
             setStatusBadge('', data.cached ? 'Cached' : 'Compiled', false);
+            setSyncFooter(`Cloud Live (rev #${activeCloudRevision})`, false);
             dismissErrorDrawer();
           } else {
             setStatusBadge('warning', 'Compile Notice', false);
@@ -6019,10 +6302,14 @@ __PDF_JS_CORE__
           showErrorDrawer(err.message || 'Cloud compile worker unavailable.');
         } finally {
           isCompiling = false;
-          btn.disabled = activeCloudRole === 'viewer';
+          btn.disabled = isReadOnlyViewer();
           progressLine.classList.add('hidden');
           livePill.classList.add('hidden');
           livePill.classList.remove('flex');
+          if (pendingCompile && !isReadOnlyViewer()) {
+            pendingCompile = false;
+            triggerCompile(true);
+          }
         }
         return;
       }
@@ -6117,14 +6404,15 @@ __PDF_JS_CORE__
         console.error("Local API compile error:", err);
         setBackendConnectionState(false);
         setStatusBadge('warning', 'Backend Offline', false);
+        showToast('Backend Offline', 'Start local server to compile, or open a cloud project.', false);
       } finally {
         isCompiling = false;
-        btn.disabled = false;
+        btn.disabled = isReadOnlyViewer();
         progressLine.classList.add('hidden');
         livePill.classList.add('hidden');
         livePill.classList.remove('flex');
 
-        if (pendingCompile && !conflictPaused) {
+        if (pendingCompile && !conflictPaused && !isReadOnlyViewer()) {
           pendingCompile = false;
           triggerCompile(true);
         }
@@ -6159,7 +6447,24 @@ __PDF_JS_CORE__
 
     async function exportDownloadsForProj(projId, type) {
       lastExportedType = type;
-      const filename = type === 'zip' ? `${projId}_overleaf.zip` : `${projId}.pdf`;
+      const safeName = String((pureCloudMode && currentCloudTitle) ? currentCloudTitle : projId).replace(/[^a-zA-Z0-9._-]+/g, '_') || 'project';
+      const filename = type === 'zip' ? `${safeName}_overleaf.zip` : `${safeName}.pdf`;
+      if (pureCloudMode && activeCloudProjectId) {
+        if (type === 'pdf') {
+          if (!currentPdfBase64) {
+            showErrorDrawer('No compiled PDF yet. Click Recompile first.');
+            return;
+          }
+          const bin = atob(currentPdfBase64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          triggerBlobDownload(new Blob([bytes], { type: 'application/pdf' }), filename);
+          showToast('PDF Downloaded!', filename, false);
+        } else {
+          showToast('ZIP Export', 'Open this project in Local Studio (Save Local Copy) to export a full Overleaf ZIP.', false);
+        }
+        return;
+      }
       try {
         let h = await checkApiUrl(API_BASE);
         if (!h) {
@@ -6230,8 +6535,7 @@ __PDF_JS_CORE__
 
     async function switchProject(projId, opts = {}) {
       const reqProjId = projId;
-      const statusText = document.getElementById('statusText');
-      if (statusText) statusText.innerText = `Loading...`;
+      setStatusBadge('info', 'Loading...', true);
 
       try {
         const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(reqProjId)}`, { cache: 'no-store' });
@@ -6239,10 +6543,12 @@ __PDF_JS_CORE__
         const data = await res.json();
 
         currentProjectId = data.id || reqProjId;
+        currentCloudTitle = '';
         // Switching to a local workspace project ALWAYS exits pure-cloud mode
         // so Recompile uses the blazing-fast local Tectonic server!
         pureCloudMode = false;
         disconnectRealtimeChannel();
+        resetProjectTransientUI();
         if (data.cloud && data.cloud.project_id) {
           activeCloudProjectId = data.cloud.project_id;
           activeCloudRole = data.cloud.role || 'owner';
@@ -6263,15 +6569,10 @@ __PDF_JS_CORE__
         projectTree = data.tree || [];
         currentTreeHash = data.tree_hash || '';
         activeAssetPath = null;
-        closeAssetPreview();
         dirtyFiles = {};
-        conflictPaused = false;
-        conflictFilename = null;
-        dismissConflictBanner();
-        clearEditorHighlight();
 
         if (!projectFiles.includes(activeFile)) {
-          activeFile = projectFiles.includes('main.tex') ? 'main.tex' : projectFiles[0];
+          activeFile = projectFiles.includes('main.tex') ? 'main.tex' : (projectFiles[0] || 'main.tex');
         }
 
         document.getElementById('currentFileNameBadge').innerText = activeFile;
@@ -6332,27 +6633,45 @@ __PDF_JS_CORE__
           const starterTex = template === 'ieee'
             ? [
                 '\\\\documentclass[10pt,journal,compsoc]{IEEEtran}',
-                '\\\\usepackage{amsmath,amssymb,graphicx}',
+                '\\\\usepackage{amsmath,amssymb,graphicx,cite,booktabs}',
                 `\\\\title{${safeTitle}}`,
                 `\\\\author{${cloudSession.username}}`,
                 '\\\\begin{document}',
                 '\\\\maketitle',
+                '\\\\begin{abstract}',
+                'Write a concise summary here.',
+                '\\\\end{abstract}',
                 '\\\\section{Introduction}',
                 'Start writing...',
                 '\\\\end{document}',
                 '',
               ].join('\\n')
-            : [
-                '\\\\documentclass[11pt]{article}',
-                '\\\\usepackage{amsmath,amssymb,graphicx}',
-                `\\\\title{${safeTitle}}`,
-                `\\\\author{${cloudSession.username}}`,
-                '\\\\begin{document}',
-                '\\\\maketitle',
-                'Start writing...',
-                '\\\\end{document}',
-                '',
-              ].join('\\n');
+            : template === 'report'
+              ? [
+                  '\\\\documentclass[12pt]{article}',
+                  '\\\\usepackage{amsmath,amssymb,graphicx,geometry}',
+                  '\\\\geometry{a4paper, margin=1in}',
+                  `\\\\title{${safeTitle}}`,
+                  `\\\\author{${cloudSession.username}}`,
+                  '\\\\date{\\\\today}',
+                  '\\\\begin{document}',
+                  '\\\\maketitle',
+                  '\\\\section{Introduction}',
+                  'Start writing your report...',
+                  '\\\\end{document}',
+                  '',
+                ].join('\\n')
+              : [
+                  '\\\\documentclass[11pt]{article}',
+                  '\\\\usepackage{amsmath,amssymb,graphicx}',
+                  `\\\\title{${safeTitle}}`,
+                  `\\\\author{${cloudSession.username}}`,
+                  '\\\\begin{document}',
+                  '\\\\maketitle',
+                  'Start writing...',
+                  '\\\\end{document}',
+                  '',
+                ].join('\\n');
           const created = await cloudFetch('/projects', {
             method: 'POST',
             body: JSON.stringify({
@@ -6498,10 +6817,13 @@ __PDF_JS_CORE__
             if (d.signed_in && d.access_token) {
               cloudSession = {
                 access_token: d.access_token,
-                refresh_token: d.refresh_token || '',
+                refresh_token: d.refresh_token || (cloudSession && cloudSession.refresh_token) || '',
                 username: d.username,
                 user_id: d.user_id,
               };
+              persistCloudSessionLocal();
+            } else if (d.signed_in === false) {
+              cloudSession = null;
               persistCloudSessionLocal();
             }
           }
@@ -6539,11 +6861,11 @@ __PDF_JS_CORE__
       if (shareDot) {
         shareDot.className = activeCloudProjectId ? 'ls-dot ls-dot-success' : 'ls-dot ls-dot-muted';
       }
-      const isViewer = !!activeCloudProjectId && activeCloudRole === 'viewer';
+      const isViewer = isReadOnlyViewer();
       if (viewerBadge) viewerBadge.classList.toggle('hidden', !isViewer);
       if (textarea) textarea.readOnly = isViewer;
-      if (recompileBtn && pureCloudMode) recompileBtn.disabled = isViewer;
-      document.querySelectorAll('.ls-tree-tool-btn').forEach((b) => {
+      if (recompileBtn) recompileBtn.disabled = isViewer;
+      document.querySelectorAll('.ls-tree-tool-btn, .ls-tree-act-btn').forEach((b) => {
         if (isViewer) b.setAttribute('disabled', 'disabled');
         else b.removeAttribute('disabled');
       });
@@ -6664,14 +6986,26 @@ __PDF_JS_CORE__
 
     async function logoutCloud() {
       disconnectRealtimeChannel();
+      resetProjectTransientUI();
       cloudSession = null;
       cloudProjectsList = [];
+      activeCloudProjectId = null;
+      activeCloudRole = 'owner';
+      activeCloudMembers = [];
+      activeCloudRevision = 0;
+      currentCloudTitle = '';
       persistCloudSessionLocal();
       if (!CLOUD_CONFIG.isWebMode && backendOnline) {
         try { await fetch(`${API_BASE}/api/cloud/session`, { method: 'DELETE' }); } catch (e) {}
       }
+      try {
+        const u = new URL(window.location);
+        if (u.searchParams.has('cloud')) {
+          u.searchParams.delete('cloud');
+          window.history.replaceState({}, '', u);
+        }
+      } catch (e) {}
       if (CLOUD_CONFIG.isWebMode) {
-        activeCloudProjectId = null;
         projectsList = [];
         projectFiles = [];
         fileContents = {};
@@ -6679,7 +7013,14 @@ __PDF_JS_CORE__
         currentPdfBase64 = '';
         currentPdfHash = '';
         currentProjectId = '';
+        const ta = document.getElementById('latexCode');
+        if (ta) ta.value = '';
+        const vp = document.getElementById('pagesViewport');
+        if (vp) vp.innerHTML = '';
         showProjectsDashboard();
+      } else if (pureCloudMode && projectsList.length > 0) {
+        pureCloudMode = false;
+        await switchProject(projectsList[0].id, { forceReload: true });
       }
       updateCloudHeaderUI();
       closeAuthModal();
@@ -6923,6 +7264,7 @@ __PDF_JS_CORE__
         activeCloudMembers = data.members || [];
         activeCloudRevision = (data.project && data.project.cloud_revision) || activeCloudRevision;
         renderShareMembersList();
+        updateCloudHeaderUI();
       } catch (e) {
         document.getElementById('shareErrorMsg').innerText = e.message;
         document.getElementById('shareErrorMsg').classList.remove('hidden');
@@ -6941,7 +7283,8 @@ __PDF_JS_CORE__
              </select>
              <button class="ls-btn ls-btn-ghost ls-btn-sm" style="color:var(--danger-text);" data-uid="${escapeHtml(m.user_id)}" onclick="removeCollaborator(this.dataset.uid)" aria-label="Remove @${escapeHtml(m.username)}">&times;</button>`
           : `<span class="ls-class-badge">${escapeHtml(m.role)}</span>`;
-        return `<div class="ls-collab-row"><div class="ls-collab-user"><span class="ls-presence-avatar">${escapeHtml((m.username[0] || 'U').toUpperCase())}</span><span>@${escapeHtml(m.username)}</span></div><div class="ls-collab-actions">${controls}</div></div>`;
+        const uname = String(m.username || 'u');
+        return `<div class="ls-collab-row"><div class="ls-collab-user"><span class="ls-presence-avatar">${escapeHtml((uname[0] || 'U').toUpperCase())}</span><span>@${escapeHtml(uname)}</span></div><div class="ls-collab-actions">${controls}</div></div>`;
       }).join('');
     }
 
@@ -7003,13 +7346,7 @@ __PDF_JS_CORE__
     function copyShareLink() {
       const input = document.getElementById('shareLinkInput');
       if (!input) return;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(input.value).then(() => showToast('Link Copied', 'Share with collaborators.', false));
-      } else {
-        input.select();
-        try { document.execCommand('copy'); } catch (e) {}
-        showToast('Link Copied', 'Share with collaborators.', false);
-      }
+      copyTextWithFallback(input.value, () => showToast('Link Copied', 'Share with collaborators.', false));
     }
 
     async function syncCurrentProjectNow() {
@@ -7031,7 +7368,9 @@ __PDF_JS_CORE__
               usedLocalSync = true;
               const data = await res.json();
               if (res.status === 409) {
-                showConflictBanner(data.conflicts[0].path, `Cloud conflict on ${data.conflicts.map(c => c.path).join(', ')}`);
+                const cPath = (data.conflicts && data.conflicts[0] && data.conflicts[0].path) || activeFile;
+                const cNames = (data.conflicts || []).map((c) => c.path).join(', ') || cPath;
+                showConflictBanner(cPath, `Cloud conflict on ${cNames}`);
                 closeShareModal();
                 return;
               }
@@ -7117,10 +7456,8 @@ __PDF_JS_CORE__
         activeCloudRole = data.role || 'viewer';
         activeCloudMembers = data.members || [];
         activeCloudRevision = (data.project && data.project.cloud_revision) || 1;
-        currentProjectId = (data.project && data.project.title) || cloudId;
-        closeAssetPreview();
-        dismissErrorDrawer();
-        clearEditorHighlight();
+        currentCloudTitle = (data.project && data.project.title) || 'Cloud Project';
+        resetProjectTransientUI();
         const textFiles = (data.files || []).filter((f) => f.kind === 'text');
         projectFiles = textFiles.map((f) => f.path);
         projectTree = buildTreeFromCloudFiles(data.files || []);
@@ -7131,7 +7468,7 @@ __PDF_JS_CORE__
           diskHashes[f.path] = f.sha256 || '';
         }
         activeFile = projectFiles.includes('main.tex') ? 'main.tex' : (projectFiles[0] || 'main.tex');
-        document.getElementById('studioProjectTitle').innerText = (data.project && data.project.title) || 'Cloud Project';
+        document.getElementById('studioProjectTitle').innerText = currentCloudTitle;
         document.getElementById('currentFileNameBadge').innerText = activeFile;
         document.getElementById('latexCode').value = fileContents[activeFile] || '';
         currentPdfBase64 = data.pdf_base64 || '';
@@ -7189,7 +7526,14 @@ __PDF_JS_CORE__
       return u8;
     }
 
+    let pendingSnapshotCtx = null;
+
     function disconnectRealtimeChannel() {
+      realtimeConnectGen += 1;
+      if (yjsBroadcastTimer) { clearTimeout(yjsBroadcastTimer); yjsBroadcastTimer = null; }
+      if (yjsSnapshotTimer) { clearTimeout(yjsSnapshotTimer); yjsSnapshotTimer = null; }
+      yjsPendingUpdates = [];
+      pendingSnapshotCtx = null;
       if (activeCloudChannel && supabaseClient) {
         try { supabaseClient.removeChannel(activeCloudChannel); } catch (e) {}
       }
@@ -7201,21 +7545,22 @@ __PDF_JS_CORE__
 
     async function connectRealtimeChannel(projectId) {
       disconnectRealtimeChannel();
+      const myGen = realtimeConnectGen;
       if (!cloudSession || !cloudSession.access_token) return;
       await ensureRealtimeLibs();
-      if (!supabaseClient) return;
+      if (myGen !== realtimeConnectGen || !supabaseClient) return;
       try {
         await supabaseClient.realtime.setAuth(cloudSession.access_token);
+        if (myGen !== realtimeConnectGen) return;
+        let doc = null;
         if (yjsModule) {
-          activeYDoc = new yjsModule.Doc();
-          const filesMap = activeYDoc.getMap('files');
+          doc = new yjsModule.Doc();
           for (const fname of projectFiles) {
-            const yText = new yjsModule.YText();
-            yText.insert(0, fileContents[fname] || '');
-            filesMap.set(fname, yText);
+            const yt = doc.getText(`file:${fname}`);
+            yt.insert(0, fileContents[fname] || '');
           }
-          activeYDoc.on('update', (update, origin) => {
-            if (origin === 'remote' || activeCloudRole === 'viewer' || !activeCloudChannel) return;
+          doc.on('update', (update, origin) => {
+            if (origin === 'remote' || isReadOnlyViewer() || !activeCloudChannel) return;
             yjsPendingUpdates.push(update);
             if (yjsBroadcastTimer) clearTimeout(yjsBroadcastTimer);
             yjsBroadcastTimer = setTimeout(() => {
@@ -7237,19 +7582,59 @@ __PDF_JS_CORE__
           if (payload.senderId === cloudSession.user_id) return;
           try {
             applyingRemoteYjs = true;
+            const prevActive = activeYDoc.getText(`file:${activeFile}`).toString();
             yjsModule.applyUpdate(activeYDoc, b64ToUint8(payload.update), 'remote');
-            const yText = activeYDoc.getMap('files').get(activeFile);
-            if (yText) {
-              const nextVal = yText.toString();
-              const ta = document.getElementById('latexCode');
-              if (ta && ta.value !== nextVal) {
-                const start = ta.selectionStart;
-                const end = ta.selectionEnd;
-                ta.value = nextVal;
-                fileContents[activeFile] = nextVal;
-                try { ta.setSelectionRange(start, end); } catch (e) {}
-                updateLineNumbers();
+            // Sync ALL files from Y.Doc, not only the active tab
+            const known = new Set([...(projectFiles || []), activeFile]);
+            known.forEach((fname) => {
+              const nextContent = activeYDoc.getText(`file:${fname}`).toString();
+              if (fileContents[fname] !== nextContent) {
+                fileContents[fname] = nextContent;
               }
+            });
+            const nextVal = fileContents[activeFile] || '';
+            const ta = document.getElementById('latexCode');
+            if (ta && ta.value !== nextVal) {
+              const diff = computeMinimalTextDiff(prevActive, nextVal);
+              const [ns, ne] = adjustSelectionForDiff(ta.selectionStart, ta.selectionEnd, diff);
+              const prevTop = ta.scrollTop;
+              const prevLeft = ta.scrollLeft;
+              ta.value = nextVal;
+              try { ta.setSelectionRange(ns, ne); } catch (e) {}
+              ta.scrollTop = prevTop;
+              ta.scrollLeft = prevLeft;
+              updateLineNumbers();
+              syncScroll();
+            }
+          } finally {
+            applyingRemoteYjs = false;
+          }
+        });
+        ch.on('broadcast', { event: 'sync-request' }, ({ payload }) => {
+          if (!activeYDoc || !yjsModule || !payload || payload.senderId === cloudSession.user_id) return;
+          try {
+            const state = yjsModule.encodeStateAsUpdate(activeYDoc);
+            ch.send({
+              type: 'broadcast',
+              event: 'sync-state',
+              payload: { senderId: cloudSession.user_id, targetId: payload.senderId, state: uint8ToB64(state) },
+            });
+          } catch (e) {}
+        });
+        ch.on('broadcast', { event: 'sync-state' }, ({ payload }) => {
+          if (!activeYDoc || !yjsModule || !payload || !payload.state) return;
+          if (payload.targetId && payload.targetId !== cloudSession.user_id) return;
+          if (payload.senderId === cloudSession.user_id) return;
+          try {
+            applyingRemoteYjs = true;
+            yjsModule.applyUpdate(activeYDoc, b64ToUint8(payload.state), 'remote');
+            const nextVal = activeYDoc.getText(`file:${activeFile}`).toString();
+            const ta = document.getElementById('latexCode');
+            if (ta && ta.value !== nextVal) {
+              ta.value = nextVal;
+              fileContents[activeFile] = nextVal;
+              updateLineNumbers();
+              syncScroll();
             }
           } finally {
             applyingRemoteYjs = false;
@@ -7270,56 +7655,94 @@ __PDF_JS_CORE__
           }
           strip.classList.remove('hidden');
           strip.innerHTML = users.slice(0, 3).map((u) => {
-            const nm = u.username || 'u';
-            return `<span class="ls-presence-avatar" title="@${escapeHtml(nm)} (${escapeHtml(u.role || 'member')})">${escapeHtml(nm[0].toUpperCase())}</span>`;
+            const nm = String(u.username || 'u');
+            return `<span class="ls-presence-avatar" title="@${escapeHtml(nm)} (${escapeHtml(u.role || 'member')})">${escapeHtml((nm[0] || 'U').toUpperCase())}</span>`;
           }).join('');
         });
+        if (myGen !== realtimeConnectGen) {
+          try { supabaseClient.removeChannel(ch); } catch (e) {}
+          return;
+        }
+        activeYDoc = doc;
+        activeCloudChannel = ch;
         ch.subscribe(async (status) => {
+          if (myGen !== realtimeConnectGen) return;
           if (status === 'SUBSCRIBED') {
             await ch.track({ username: cloudSession.username, role: activeCloudRole, activeFile });
+            ch.send({
+              type: 'broadcast',
+              event: 'sync-request',
+              payload: { senderId: cloudSession.user_id },
+            });
           }
         });
-        activeCloudChannel = ch;
       } catch (e) {
+        activeYDoc = null;
         console.warn('Realtime channel warning:', e);
       }
     }
 
     function pushLocalTextToYjs(filename, nextText) {
       if (!activeYDoc || !yjsModule) return;
-      const filesMap = activeYDoc.getMap('files');
-      let yText = filesMap.get(filename);
-      if (!yText) {
-        yText = new yjsModule.YText();
-        filesMap.set(filename, yText);
-      }
+      const yText = activeYDoc.getText(`file:${filename}`);
       const prev = yText.toString();
-      if (prev === nextText) return;
+      const diff = computeMinimalTextDiff(prev, nextText);
+      if (!diff) return;
       activeYDoc.transact(() => {
-        yText.delete(0, prev.length);
-        yText.insert(0, nextText);
+        if (diff.deleteCount > 0) yText.delete(diff.index, diff.deleteCount);
+        if (diff.insertText.length > 0) yText.insert(diff.index, diff.insertText);
       }, 'local');
     }
 
-    function scheduleCloudSnapshotSave() {
-      if (!activeCloudProjectId || activeCloudRole === 'viewer') return;
-      if (yjsSnapshotTimer) clearTimeout(yjsSnapshotTimer);
-      yjsSnapshotTimer = setTimeout(async () => {
-        try {
-          const res = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/files/snapshot`, {
-            method: 'POST',
-            body: JSON.stringify({
-              files: [{ path: activeFile, content_text: fileContents[activeFile] || '' }],
-            }),
-          });
+    async function flushPendingCloudSnapshot() {
+      if (yjsSnapshotTimer) { clearTimeout(yjsSnapshotTimer); yjsSnapshotTimer = null; }
+      const snap = pendingSnapshotCtx;
+      pendingSnapshotCtx = null;
+      if (!snap || !snap.projectId || snap.projectId !== activeCloudProjectId || isReadOnlyViewer()) return;
+      try {
+        const res = await cloudFetch(`/projects/${encodeURIComponent(snap.projectId)}/files/snapshot`, {
+          method: 'POST',
+          body: JSON.stringify({
+            files: [{ path: snap.filename, content_text: snap.content }],
+          }),
+        });
+        if (snap.projectId === activeCloudProjectId) {
           activeCloudRevision = res.cloud_revision || activeCloudRevision;
-          dirtyFiles[activeFile] = false;
+          if (fileContents[snap.filename] === snap.content) dirtyFiles[snap.filename] = false;
           updateDirtyUI();
           setSyncFooter(`Cloud Saved (rev #${activeCloudRevision})`, false);
-        } catch (e) {
-          console.warn('Cloud snapshot save warning:', e);
         }
-      }, 1200);
+      } catch (e) {
+        console.warn('Cloud snapshot save warning:', e);
+      }
+    }
+
+    function flushPendingCloudSnapshotKeepalive() {
+      const snap = pendingSnapshotCtx;
+      if (!snap || !snap.projectId || !cloudSession || !cloudSession.access_token || isReadOnlyViewer()) return;
+      pendingSnapshotCtx = null;
+      try {
+        fetch(`${CLOUD_CONFIG.apiBase}/projects/${encodeURIComponent(snap.projectId)}/files/snapshot`, {
+          method: 'POST',
+          keepalive: true,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${cloudSession.access_token}`,
+          },
+          body: JSON.stringify({ files: [{ path: snap.filename, content_text: snap.content }] }),
+        }).catch(() => {});
+      } catch (e) {}
+    }
+
+    function scheduleCloudSnapshotSave() {
+      if (!activeCloudProjectId || isReadOnlyViewer()) return;
+      pendingSnapshotCtx = {
+        projectId: activeCloudProjectId,
+        filename: activeFile,
+        content: fileContents[activeFile] || '',
+      };
+      if (yjsSnapshotTimer) clearTimeout(yjsSnapshotTimer);
+      yjsSnapshotTimer = setTimeout(() => { flushPendingCloudSnapshot(); }, 1200);
     }
 
     window.addEventListener('DOMContentLoaded', async () => {
