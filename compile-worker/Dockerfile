@@ -8,6 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       curl ca-certificates fontconfig fonts-noto-core \
+      libgraphite2-3 libharfbuzz0b libfreetype6 libfontconfig1 libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
     && fc-cache -f
 
