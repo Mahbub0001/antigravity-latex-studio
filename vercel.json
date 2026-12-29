@@ -8,10 +8,6 @@
     {
       "source": "/api/cloud/:path*",
       "destination": "https://vfbjagcjbtplpnvwzzav.supabase.co/functions/v1/collab-api/:path*"
-    },
-    {
-      "source": "/(.*)",
-      "destination": "/index.html"
     }
   ],
   "headers": [
