@@ -6613,16 +6613,46 @@ __PDF_JS_CORE__
       btn.disabled = true;
       btn.innerText = 'Enabling...';
       try {
-        const res = await fetch(`${API_BASE}/api/cloud/projects/${encodeURIComponent(currentProjectId)}/link`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title: document.getElementById('studioProjectTitle').innerText || currentProjectId }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Could not enable cloud sync');
-        activeCloudProjectId = data.cloud.project_id;
-        activeCloudRole = 'owner';
-        activeCloudRevision = data.cloud.last_revision || 1;
+        const title = document.getElementById('studioProjectTitle').innerText || currentProjectId;
+        let linked = false;
+        if (!CLOUD_CONFIG.isWebMode && backendOnline) {
+          try {
+            const res = await fetch(`${API_BASE}/api/cloud/projects/${encodeURIComponent(currentProjectId)}/link`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ title }),
+            });
+            if (res.status !== 404 && res.status !== 401) {
+              const data = await res.json();
+              if (!res.ok) throw new Error(data.detail || data.error || 'Could not enable cloud sync');
+              activeCloudProjectId = data.cloud.project_id;
+              activeCloudRole = 'owner';
+              activeCloudRevision = data.cloud.last_revision || 1;
+              linked = true;
+            }
+          } catch (proxyErr) {
+            // Fall through to direct cloud creation if stale/unreachable local server
+            console.warn('Local cloud link unavailable, using direct cloud API:', proxyErr);
+          }
+        }
+        if (!linked) {
+          const filesPayload = (projectFiles || []).map((rel) => ({
+            path: rel,
+            kind: 'text',
+            content_text: fileContents[rel] || '',
+          }));
+          const created = await cloudFetch('/projects', {
+            method: 'POST',
+            body: JSON.stringify({
+              title,
+              slug: String(currentProjectId || title).toLowerCase().replace(/[^a-z0-9_]+/g, '_'),
+              files: filesPayload,
+            }),
+          });
+          activeCloudProjectId = created.project.id;
+          activeCloudRole = 'owner';
+          activeCloudRevision = created.project.cloud_revision || 1;
+        }
         await connectRealtimeChannel(activeCloudProjectId);
         await fetchCloudProjectsList();
         await openShareModal();
