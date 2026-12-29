@@ -2324,33 +2324,69 @@ __PDF_JS_CORE__
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 4px;
-      padding: 3px;
-      border-radius: 8px;
+      padding: 4px;
+      border-radius: 10px;
       background-color: var(--bg-surface-alt);
       border: 1px solid var(--border-subtle);
     }
     .ls-auth-tab {
-      border: 0;
-      border-radius: 6px;
-      padding: 6px 10px;
-      font-size: 12px;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      padding: 7px 12px;
+      font-size: 12.5px;
       font-weight: 600;
       background: transparent;
       color: var(--text-secondary);
       cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .ls-auth-tab:hover {
+      color: var(--text-primary);
     }
     .ls-auth-tab.is-active {
       background-color: var(--bg-elevated);
       color: var(--text-primary);
+      border-color: var(--border-strong);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+    .ls-pw-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .ls-pw-wrap .ls-input {
+      padding-right: 40px;
+    }
+    .ls-pw-toggle {
+      position: absolute;
+      right: 6px;
+      width: 28px;
+      height: 28px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .ls-pw-toggle:hover {
+      color: var(--text-primary);
+      background-color: var(--bg-elevated-hover);
     }
     .ls-modal-err {
       margin: 0;
-      padding: 8px 10px;
-      border-radius: 7px;
-      font-size: 12px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      line-height: 1.4;
       color: var(--danger-text);
       background-color: var(--danger-soft);
       border: 1px solid var(--danger-border);
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
     }
     .ls-collab-list {
       display: flex;
@@ -2908,7 +2944,12 @@ __PDF_JS_CORE__
         </div>
         <div>
           <label for="authPasswordInput" class="ls-label">Password</label>
-          <input type="password" id="authPasswordInput" autocomplete="current-password" class="ls-input" placeholder="At least 8 characters" onkeydown="if(event.key==='Enter') submitAuthModal()" />
+          <div class="ls-pw-wrap">
+            <input type="password" id="authPasswordInput" autocomplete="current-password" class="ls-input" placeholder="At least 8 characters" onkeydown="if(event.key==='Enter') submitAuthModal()" />
+            <button type="button" class="ls-pw-toggle" onclick="toggleAuthPasswordVisibility()" aria-label="Show or hide password" title="Show/hide password">
+              <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+            </button>
+          </div>
         </div>
         <p id="authErrorMsg" role="alert" class="ls-modal-err hidden"></p>
         <div class="ls-modal-foot">
@@ -6405,6 +6446,12 @@ __PDF_JS_CORE__
       closeModalEl('authModal');
     }
 
+    function toggleAuthPasswordVisibility() {
+      const inp = document.getElementById('authPasswordInput');
+      if (!inp) return;
+      inp.type = inp.type === 'password' ? 'text' : 'password';
+    }
+
     function setAuthMode(mode) {
       cloudAuthMode = mode === 'signup' ? 'signup' : 'login';
       const isSignup = cloudAuthMode === 'signup';
@@ -6436,21 +6483,30 @@ __PDF_JS_CORE__
       btn.innerText = 'Please wait...';
       try {
         let data;
+        let usedLocalProxy = false;
         if (!CLOUD_CONFIG.isWebMode && backendOnline) {
-          const r = await fetch(`${API_BASE}/api/cloud/session`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: cloudAuthMode, username, password }),
-          });
-          data = await r.json();
-          if (!r.ok) throw new Error(data.detail || 'Authentication failed');
-          cloudSession = {
-            access_token: data.access_token,
-            refresh_token: data.refresh_token || '',
-            username: data.username,
-            user_id: data.user_id,
-          };
-        } else {
+          try {
+            const r = await fetch(`${API_BASE}/api/cloud/session`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: cloudAuthMode, username, password }),
+            });
+            if (r.status !== 404) {
+              usedLocalProxy = true;
+              data = await r.json();
+              if (!r.ok) throw new Error(data.detail || data.error || 'Authentication failed');
+              cloudSession = {
+                access_token: data.access_token,
+                refresh_token: data.refresh_token || '',
+                username: data.username,
+                user_id: data.user_id,
+              };
+            }
+          } catch (proxyErr) {
+            if (usedLocalProxy) throw proxyErr;
+          }
+        }
+        if (!usedLocalProxy) {
           data = await cloudFetch(`/auth/${cloudAuthMode}`, {
             method: 'POST',
             body: JSON.stringify({ username, password }),
