@@ -1665,6 +1665,8 @@ __PDF_JS_CORE__
       flex: 1;
       overflow-y: auto;
       overflow-x: auto;
+      scroll-behavior: auto;
+      overflow-anchor: none;
       padding: 24px 20px 36px 20px;
       display: flex;
       flex-direction: column;
@@ -2491,6 +2493,11 @@ __PDF_JS_CORE__
         </div>
 
         <div class="ls-header-group">
+          <button onclick="openAuthModal()" class="ls-btn ls-btn-surface" title="Cloud account (username & password)" aria-label="Sign in or manage cloud account">
+            <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
+            <span class="ls-account-pill-label">Sign In</span>
+          </button>
+
           <button onclick="toggleTheme()" class="ls-btn ls-btn-surface ls-btn-icon ls-theme-btn" aria-label="Switch color theme" title="Toggle Dark / Light theme" aria-pressed="true">
             <svg class="icon-sun" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path stroke-linecap="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
             <svg class="icon-moon" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>
@@ -2605,12 +2612,13 @@ __PDF_JS_CORE__
           <div id="presenceStrip" class="ls-presence-strip hidden" aria-label="Active collaborators"></div>
 
           <button id="shareCollabBtn" onclick="openShareModal()" class="ls-btn ls-btn-surface" title="Share & collaborate by username" aria-label="Share project and manage collaborators">
+            <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656-.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
             <span id="shareCloudDot" class="ls-dot ls-dot-muted" aria-hidden="true"></span>
             <span class="hide-md">Share</span>
           </button>
 
           <button id="accountPillBtn" onclick="openAuthModal()" class="ls-btn ls-btn-ghost" title="Cloud account (username & password)" aria-label="Sign in or manage cloud account">
-            <span id="accountPillLabel">Sign In</span>
+            <span id="accountPillLabel" class="ls-account-pill-label">Sign In</span>
           </button>
 
           <div id="statusBadge" class="ls-status" role="status" aria-live="polite">
@@ -4143,7 +4151,7 @@ __PDF_JS_CORE__
       }
     }
 
-    async function renderAllPages() {
+    async function renderAllPages(zoomAnchor = null) {
       if (!currentPdfDoc) return;
       pageRenderGeneration += 1;
       const gen = pageRenderGeneration;
@@ -4156,12 +4164,17 @@ __PDF_JS_CORE__
       const numPages = currentPdfDoc.numPages;
       const targetWidth = Math.round(firstPageUnscaledWidth * (currentZoom / 100));
 
-      let estHeight = Math.round(targetWidth * 1.414);
-      try {
-        const firstPage = await currentPdfDoc.getPage(1);
-        const vp1 = firstPage.getViewport({ scale: 1 });
-        estHeight = Math.round((targetWidth / vp1.width) * vp1.height);
-      } catch (e) {}
+      let defaultRatio = pageAspectRatios[1] || 1.414;
+      if (!pageAspectRatios[1]) {
+        try {
+          const firstPage = await currentPdfDoc.getPage(1);
+          const vp1 = firstPage.getViewport({ scale: 1 });
+          if (vp1.width > 0) {
+            defaultRatio = vp1.height / vp1.width;
+            pageAspectRatios[1] = defaultRatio;
+          }
+        } catch (e) {}
+      }
 
       if (gen !== pageRenderGeneration) return;
 
@@ -4169,12 +4182,13 @@ __PDF_JS_CORE__
       if (existingContainers.length !== numPages) {
         const frag = document.createDocumentFragment();
         for (let i = 1; i <= numPages; i++) {
+          const estH = Math.round(targetWidth * (pageAspectRatios[i] || defaultRatio));
           const pageDiv = document.createElement('div');
           pageDiv.className = 'pdf-page-container';
           pageDiv.id = `page-container-${i}`;
           pageDiv.dataset.pageNum = String(i);
           pageDiv.innerHTML = `
-            <div class="page-wrapper a4-sheet-shadow" style="position:relative; background:#ffffff; overflow:hidden; width:${targetWidth}px; height:${estHeight}px;">
+            <div class="page-wrapper a4-sheet-shadow" style="position:relative; background:#ffffff; overflow:hidden; width:${targetWidth}px; height:${estH}px;">
               <canvas class="pdf-canvas" style="display:block; width:100%;"></canvas>
               <div class="textLayer"></div>
             </div>
@@ -4187,19 +4201,37 @@ __PDF_JS_CORE__
         existingContainers = viewport.querySelectorAll('.pdf-page-container');
       } else {
         existingContainers.forEach((c) => {
+          const pNum = parseInt(c.dataset.pageNum || '1', 10);
+          const estH = Math.round(targetWidth * (pageAspectRatios[pNum] || defaultRatio));
           const wrapper = c.querySelector('.page-wrapper');
+          const canvas = c.querySelector('.pdf-canvas');
           if (wrapper) {
             wrapper.style.width = targetWidth + 'px';
-            wrapper.style.height = estHeight + 'px';
+            wrapper.style.height = estH + 'px';
+          }
+          if (canvas) {
+            canvas.style.width = targetWidth + 'px';
+            canvas.style.height = estH + 'px';
           }
           c.dataset.renderedGen = '0';
         });
+        if (zoomAnchor) {
+          void viewport.offsetHeight;
+          rePinZoomAnchor(viewport, zoomAnchor);
+        }
       }
 
-      const eagerCount = Math.min(numPages, 3);
-      for (let p = 1; p <= eagerCount; p++) {
-        renderSinglePage(p, targetWidth, gen);
+      const eagerSet = new Set();
+      if (zoomAnchor && zoomAnchor.pageNum) {
+        for (let p = Math.max(1, zoomAnchor.pageNum - 1); p <= Math.min(numPages, zoomAnchor.pageNum + 1); p++) {
+          eagerSet.add(p);
+        }
+      } else {
+        for (let p = 1; p <= Math.min(numPages, 3); p++) eagerSet.add(p);
       }
+      eagerSet.forEach((p) => {
+        renderSinglePage(p, targetWidth, gen);
+      });
 
       if ('IntersectionObserver' in window) {
         pageObserver = new IntersectionObserver((entries) => {
@@ -5333,6 +5365,39 @@ __PDF_JS_CORE__
     // ZOOM_MATH_END
 
     let zoomRenderTimer = null;
+    let activeZoomAnchor = null;
+    let zoomAnchorResetTimer = null;
+
+    function rePinZoomAnchor(viewport, anchor) {
+      if (!viewport || !anchor || !anchor.pageNum) return;
+      const container = document.getElementById(`page-container-${anchor.pageNum}`);
+      const wrapper = container ? container.querySelector('.page-wrapper') : null;
+      if (!wrapper) return;
+      const ra = wrapper.getBoundingClientRect();
+      if (ra.width <= 0 || ra.height <= 0) return;
+      const nextLeft = viewport.scrollLeft + ((ra.left + anchor.u * ra.width) - anchor.ax);
+      const nextTop = viewport.scrollTop + ((ra.top + anchor.v * ra.height) - anchor.ay);
+      viewport.scrollLeft = Math.max(0, nextLeft);
+      viewport.scrollTop = Math.max(0, nextTop);
+    }
+
+    function captureOrReuseZoomAnchor(viewport, clientX, clientY) {
+      const hasPtr = isFinite(clientX) && isFinite(clientY);
+      if (activeZoomAnchor && hasPtr) {
+        const moved = Math.hypot(clientX - activeZoomAnchor.ax, clientY - activeZoomAnchor.ay);
+        if (moved < 6) {
+          return activeZoomAnchor;
+        }
+      }
+      const found = findZoomAnchor(viewport, clientX, clientY);
+      if (!found) return null;
+      const c = found.el.closest('.pdf-page-container');
+      const pageNum = parseInt((c && c.dataset.pageNum) || '1', 10);
+      const u = found.rect.width > 0 ? (found.ax - found.rect.left) / found.rect.width : 0.5;
+      const v = found.rect.height > 0 ? (found.ay - found.rect.top) / found.rect.height : 0.5;
+      activeZoomAnchor = { pageNum, u, v, ax: found.ax, ay: found.ay };
+      return activeZoomAnchor;
+    }
 
     function findZoomAnchor(viewport, clientX, clientY) {
       const wrappers = viewport.querySelectorAll('.pdf-page-container .page-wrapper');
@@ -5368,8 +5433,9 @@ __PDF_JS_CORE__
       if (zoomInput) zoomInput.value = Math.round(currentZoom);
 
       const viewport = document.getElementById('pagesViewport');
+      let anchor = null;
       if (viewport && Math.abs(currentZoom - prevZoom) > 0.01) {
-        const anchor = findZoomAnchor(viewport, opts.anchorClientX, opts.anchorClientY);
+        anchor = captureOrReuseZoomAnchor(viewport, opts.anchorClientX, opts.anchorClientY);
         const targetWidth = Math.round((firstPageUnscaledWidth || 595) * (currentZoom / 100));
         const containers = viewport.querySelectorAll('.pdf-page-container');
         containers.forEach((c) => {
@@ -5378,6 +5444,7 @@ __PDF_JS_CORE__
           const h = Math.round(targetWidth * ratio);
           const wrapper = c.querySelector('.page-wrapper');
           const canvas = c.querySelector('.pdf-canvas');
+          const textLayer = c.querySelector('.textLayer');
           if (wrapper) {
             wrapper.style.width = targetWidth + 'px';
             wrapper.style.height = h + 'px';
@@ -5386,28 +5453,27 @@ __PDF_JS_CORE__
             canvas.style.width = targetWidth + 'px';
             canvas.style.height = h + 'px';
           }
+          if (textLayer) {
+            textLayer.style.width = targetWidth + 'px';
+            textLayer.style.height = h + 'px';
+          }
         });
+        void viewport.offsetHeight;
         if (anchor) {
-          const next = computeAnchoredZoomScroll({
-            rectBefore: anchor.rect,
-            rectAfter: anchor.el.getBoundingClientRect(),
-            anchorX: anchor.ax,
-            anchorY: anchor.ay,
-            scrollLeft: viewport.scrollLeft,
-            scrollTop: viewport.scrollTop,
-          });
-          viewport.scrollLeft = Math.max(0, next.scrollLeft);
-          viewport.scrollTop = Math.max(0, next.scrollTop);
+          rePinZoomAnchor(viewport, anchor);
         }
       }
+
+      if (zoomAnchorResetTimer) clearTimeout(zoomAnchorResetTimer);
+      zoomAnchorResetTimer = setTimeout(() => { activeZoomAnchor = null; }, 350);
 
       if (zoomRenderTimer) clearTimeout(zoomRenderTimer);
       if (opts.deferRender) {
         zoomRenderTimer = setTimeout(() => {
-          renderAllPages();
+          renderAllPages(activeZoomAnchor);
         }, 120);
       } else {
-        renderAllPages();
+        renderAllPages(anchor || activeZoomAnchor);
       }
     }
 
@@ -6300,7 +6366,9 @@ __PDF_JS_CORE__
       const textarea = document.getElementById('latexCode');
       const recompileBtn = document.getElementById('recompileBtn');
       const isSigned = !!(cloudSession && cloudSession.username);
-      if (accLbl) accLbl.innerText = isSigned ? `@${cloudSession.username}` : 'Sign In';
+      const labelText = isSigned ? `@${cloudSession.username}` : 'Sign In';
+      document.querySelectorAll('.ls-account-pill-label').forEach((el) => { el.innerText = labelText; });
+      if (accLbl) accLbl.innerText = labelText;
       if (shareDot) {
         shareDot.className = activeCloudProjectId ? 'ls-dot ls-dot-success' : 'ls-dot ls-dot-muted';
       }
