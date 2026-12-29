@@ -45,7 +45,9 @@ def compile_project(project_name: str, workspace_dir: Path = None):
         print(f"Compilation successful in {dt}s!")
         print(f"Output: {pdf_file} ({pdf_file.stat().st_size} bytes)")
         if not sync_res.get("conflict"):
-            cloud_sync.push_compiled_pdf_cache(p_dir, compile_time=dt, page_count=0)
+            local_files = cloud_sync.collect_local_syncable_files(p_dir)
+            src_hash = cloud_sync._compute_manifest_hash({k: v["sha256"] for k, v in local_files.items()})
+            cloud_sync.push_compiled_pdf_cache(p_dir, compile_time=dt, page_count=0, source_hash=src_hash)
     else:
         print(f"Compilation failed in {dt}s:")
         print(proc.stderr or proc.stdout)

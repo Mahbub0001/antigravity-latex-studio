@@ -61,19 +61,32 @@ def create_latex_project(name: str, template: str = "ieee", workspace_dir: str =
 
 
 @mcp.tool()
-def compile_latex_project(project_id: str, code: str, filename: str = "main.tex", force: bool = True) -> str:
+def compile_latex_project(project_id: str, code: str, filename: str = "main.tex", force: bool = True, workspace_dir: str = "") -> str:
     """Compiles LaTeX code for a project using Tectonic XeTeX engine and returns status and page count."""
+    if workspace_dir:
+        runtime_utils.register_workspace_dir(Path(workspace_dir))
     sync_note = ""
-    p_dir = runtime_utils.find_project_dir(project_id)
-    if p_dir and cloud_sync.get_project_cloud_info(p_dir):
+    p_dir = runtime_utils.find_project_dir(project_id, extra_dir=Path(workspace_dir) if workspace_dir else None)
+    if not p_dir or not p_dir.exists():
+        return f"Project '{project_id}' not found. Create it first with create_latex_project or pass workspace_dir."
+    if cloud_sync.get_project_cloud_info(p_dir):
         sync_res = cloud_sync.sync_before_compile(p_dir)
         if sync_res.get("conflict"):
             names = ", ".join(c.get("path", "") for c in sync_res.get("conflicts", []))
             return f"Cloud sync conflict detected before compiling ({names}). Please resolve conflicts in LaTeX Studio before overwriting."
+        pulled = sync_res.get("pulled") or []
+        norm_fn = filename.replace("\\", "/").lstrip("/")
+        if force and norm_fn in pulled:
+            return f"Cloud had newer changes to '{norm_fn}' which were pulled locally. Re-read the file before force-compiling."
         if sync_res.get("skipped") and sync_res.get("reason") not in ("local_only", "not_signed_in"):
             sync_note = f"\n(Note: Local compile used; cloud sync skipped: {sync_res.get('reason')})"
-    req = server.CompileRequest(project_id=project_id, code=code, filename=filename, force=force)
-    res = server.compile_project(req)
+    try:
+        req = server.CompileRequest(project_id=project_id, code=code, filename=filename, force=force)
+        res = server.compile_project(req)
+    except server.HTTPException as he:
+        return f"Compilation request rejected (HTTP {he.status_code}): {he.detail}{sync_note}"
+    except Exception as e:
+        return f"Compilation error: {e}{sync_note}"
     if isinstance(res, dict) and res.get("success"):
         return f"Compiled successfully in {res.get('compile_time')}s. Page count: {res.get('page_count')}.{sync_note}"
     err = res.get("error") if isinstance(res, dict) else str(res)

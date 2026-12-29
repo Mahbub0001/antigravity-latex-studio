@@ -10,7 +10,9 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -27,6 +29,12 @@ FIXED_API_PORTS = [17357, 17358, 17359, 27357, 27358, 37357, 47357, 8757, 9857, 
 CANDIDATE_PORTS = FIXED_API_PORTS
 
 EDITABLE_EXTENSIONS = {".tex", ".bib", ".cls", ".sty", ".txt", ".md", ".bst", ".def", ".cfg"}
+SAFE_SYNC_EXTENSIONS = EDITABLE_EXTENSIONS | {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff",
+    ".pdf", ".eps",
+    ".csv", ".tsv", ".json", ".yaml", ".yml", ".dat", ".xml", ".toml",
+    ".ttf", ".otf", ".woff", ".woff2",
+}
 MAX_EDITABLE_FILE_BYTES = 1_000_000
 IGNORED_DIR_NAMES = {".git", ".trash", "__pycache__", ".ipynb_checkpoints", "node_modules"}
 ZIP_EXCLUDED_EXTENSIONS = {
@@ -281,7 +289,7 @@ def _prepare_bengali_build_source(main_tex: Path, p_dir: Path) -> Optional[Path]
     hook = _build_bengali_xetex_hook(*font_info)
     # Inject on the exact same line right before \begin{document} -> zero line-number shift!
     patched = main_src[: m_doc.start(2)] + hook + main_src[m_doc.start(2):]
-    staged_path = p_dir / f".ls_bn_build_{os.getpid()}_{int(time.time() * 1000)}.tex"
+    staged_path = p_dir / f".ls_bn_build_{os.getpid()}_{threading.get_ident()}_{uuid.uuid4().hex[:8]}.tex"
     with open(staged_path, "w", encoding="utf-8", newline="") as f:
         f.write(patched)
     return staged_path
@@ -389,7 +397,7 @@ def compile_tex_with_tectonic(
 
 
 def write_text_preserving_eol(path: Path, text: str) -> None:
-    """Writes UTF-8 text while preserving the existing file's CRLF/LF line endings."""
+    """Writes UTF-8 text atomically while preserving the existing file's CRLF/LF line endings."""
     eol = "\n"
     if path.exists():
         try:
@@ -401,8 +409,33 @@ def write_text_preserving_eol(path: Path, text: str) -> None:
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     out = normalized.replace("\n", eol) if eol != "\n" else normalized
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        f.write(out)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8", newline="") as f:
+            f.write(out)
+        os.replace(str(tmp_path), str(path))
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except Exception:
+            pass
+        raise
+
+
+def slugify_project_name(title: str, fallback: str = "project") -> str:
+    """Unicode-safe slug keeping letters, digits, combining marks (e.g. Bengali), and underscore."""
+    s = (title or "").lower().strip().replace(" ", "_").replace("-", "_")
+    cleaned = []
+    for c in s:
+        if c == "_":
+            cleaned.append("_")
+        else:
+            cat = unicodedata.category(c)
+            if cat and cat[0] in ("L", "N", "M"):
+                cleaned.append(c)
+    slug = re.sub(r"_+", "_", "".join(cleaned)).strip("_.")
+    return slug or fallback
 
 
 _SYNCTEX_REC_RE = re.compile(

@@ -20,7 +20,12 @@ class FakeCloudClient:
         self.revision = revision
         self.deleted = []
         self.pushed = []
+        self.last_push_items = []
         self.raise_on_manifest = None
+        self.raise_on_push = None
+        self.raise_on_delete = None
+        self.skip_upload = False
+        self.asset_bytes = {}
 
     def get_manifest(self, project_id):
         if self.raise_on_manifest:
@@ -43,6 +48,9 @@ class FakeCloudClient:
         return {"project": {"id": project_id, "cloud_revision": self.revision}, "files": files_out, "role": "owner"}
 
     def push_snapshot(self, project_id, items, force=False):
+        self.last_push_items = list(items)
+        if self.raise_on_push:
+            raise self.raise_on_push
         self.revision += 1
         updated = []
         for it in items:
@@ -55,18 +63,22 @@ class FakeCloudClient:
         self.revision += 1
         saved = []
         for it in items:
+            if self.skip_upload:
+                continue
             self.files[it["path"]] = {"kind": "binary", "content_text": it["data_base64"]}
             saved.append({"path": it["path"], "kind": "binary", "sha256": _sha(it["data_base64"])})
         return {"success": True, "cloud_revision": self.revision, "saved": saved}
 
     def delete_entry(self, project_id, path):
+        if self.raise_on_delete:
+            raise self.raise_on_delete
         self.revision += 1
         self.files.pop(path, None)
         self.deleted.append(path)
         return {"success": True, "cloud_revision": self.revision}
 
     def download_asset_bytes(self, project_id, path):
-        return b""
+        return self.asset_bytes.get(path, b"")
 
 
 def _seed_linked_project(tmp_path: Path, initial_files: dict, cloud_id="cloud-1"):
@@ -174,3 +186,104 @@ def test_offline_or_expired_auth_skips_sync_gracefully(tmp_path):
     assert res["ok"] is True
     assert res["skipped"] is True
     assert "401" in res["reason"]
+
+
+def test_crlf_lf_hashes_match_and_unsupported_exts_excluded(tmp_path):
+    import cloud_sync
+
+    p_dir = tmp_path / "eol_test"
+    p_dir.mkdir()
+    (p_dir / "main.tex").write_bytes(b"line1\r\nline2\r\n")
+    (p_dir / "script.py").write_text("print(1)", encoding="utf-8")
+    (p_dir / "archive.zip").write_bytes(b"PK\x03\x04")
+
+    files = cloud_sync.collect_local_syncable_files(p_dir)
+    assert "main.tex" in files
+    assert files["main.tex"]["sha256"] == _sha("line1\nline2\n")
+    assert "script.py" not in files
+    assert "archive.zip" not in files
+
+
+def test_symmetric_local_delete_vs_cloud_modify_conflict(tmp_path):
+    import cloud_sync
+
+    p_dir = _seed_linked_project(tmp_path, {"main.tex": "v1", "notes.tex": "v1"})
+    (p_dir / "notes.tex").unlink()
+    client = FakeCloudClient(
+        files={"main.tex": {"kind": "text", "content_text": "v1"}, "notes.tex": {"kind": "text", "content_text": "cloud-edit"}},
+        revision=2,
+    )
+    res = cloud_sync.reconcile_local_with_cloud(p_dir, client)
+    assert res["status"] == "conflict"
+    assert res["conflicts"][0]["path"] == "notes.tex"
+    assert res["conflicts"][0]["kind"] == "delete_vs_modify"
+    assert not client.deleted
+
+
+def test_expected_sha256_sent_and_409_maps_to_conflict(tmp_path):
+    import cloud_sync
+
+    p_dir = _seed_linked_project(tmp_path, {"main.tex": "v1"})
+    (p_dir / "main.tex").write_text("local-v2", encoding="utf-8")
+    client = FakeCloudClient(files={"main.tex": {"kind": "text", "content_text": "v1"}}, revision=1)
+    client.raise_on_push = cloud_sync.CloudAPIError(409, "conflict", {"path": "main.tex", "disk_hash": _sha("cloud-v2")})
+
+    res = cloud_sync.reconcile_local_with_cloud(p_dir, client)
+    assert client.last_push_items[0]["expected_sha256"] == _sha("v1")
+    assert res["status"] == "conflict"
+    assert res["conflicts"][0]["path"] == "main.tex"
+
+
+def test_skipped_binary_upload_not_recorded_in_synced_hashes(tmp_path):
+    import cloud_sync
+
+    p_dir = _seed_linked_project(tmp_path, {"main.tex": "v1"})
+    (p_dir / "figures").mkdir()
+    (p_dir / "figures" / "fig.png").write_bytes(b"\x89PNG")
+    client = FakeCloudClient(files={"main.tex": {"kind": "text", "content_text": "v1"}}, revision=1)
+    client.skip_upload = True
+
+    res = cloud_sync.reconcile_local_with_cloud(p_dir, client)
+    meta = json.loads((p_dir / "metadata.json").read_text(encoding="utf-8"))
+    assert "figures/fig.png" not in meta["cloud"]["synced_hashes"]
+    assert "figures/fig.png" not in res["pushed"]
+
+
+def test_delete_entry_404_treated_as_already_deleted(tmp_path):
+    import cloud_sync
+
+    p_dir = _seed_linked_project(tmp_path, {"main.tex": "v1", "gone.tex": "v1"})
+    (p_dir / "gone.tex").unlink()
+    client = FakeCloudClient(files={"main.tex": {"kind": "text", "content_text": "v1"}, "gone.tex": {"kind": "text", "content_text": "v1"}}, revision=1)
+    client.raise_on_delete = cloud_sync.CloudAPIError(404, "not found")
+
+    res = cloud_sync.reconcile_local_with_cloud(p_dir, client)
+    assert res["status"] == "synced"
+    meta = json.loads((p_dir / "metadata.json").read_text(encoding="utf-8"))
+    assert "gone.tex" not in meta["cloud"]["synced_hashes"]
+
+
+def test_zero_byte_binary_pull_and_partial_failure_metadata_persisted(tmp_path):
+    import cloud_sync
+
+    p_dir = _seed_linked_project(tmp_path, {"main.tex": "v1"})
+    client = FakeCloudClient(files={"main.tex": {"kind": "text", "content_text": "v1"}, "figures/empty.png": {"kind": "binary", "content_text": ""}}, revision=2)
+    client.asset_bytes["figures/empty.png"] = b""
+    (p_dir / "main.tex").write_text("local-edit", encoding="utf-8")
+    client.raise_on_push = cloud_sync.CloudAPIError(500, "boom")
+
+    with pytest.raises(cloud_sync.CloudAPIError):
+        cloud_sync.reconcile_local_with_cloud(p_dir, client)
+    # Zero-byte binary was pulled AND metadata persisted despite push failure
+    assert (p_dir / "figures" / "empty.png").exists()
+    meta = json.loads((p_dir / "metadata.json").read_text(encoding="utf-8"))
+    assert "figures/empty.png" in meta["cloud"]["synced_hashes"]
+
+
+def test_unicode_bengali_slugify():
+    import runtime_utils
+
+    slug = runtime_utils.slugify_project_name("বাংলা পেপার ২০২৬!")
+    assert "বাংলা" in slug
+    assert "পেপার" in slug
+    assert "!" not in slug

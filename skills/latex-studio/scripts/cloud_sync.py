@@ -3,10 +3,12 @@ import hashlib
 import json
 import os
 import shutil
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -15,6 +17,33 @@ import runtime_utils
 DEFAULT_SUPABASE_URL = "https://vfbjagcjbtplpnvwzzav.supabase.co"
 DEFAULT_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_af12PJQI1fqqMl5FpWFA4w_mc8MTBFJ"
 DEFAULT_COLLAB_API_BASE = f"{DEFAULT_SUPABASE_URL}/functions/v1/collab-api"
+
+_PROJECT_LOCKS_GUARD = threading.Lock()
+_PROJECT_LOCKS: Dict[str, threading.Lock] = {}
+
+
+class CloudAPIError(RuntimeError):
+    """Typed HTTP error preserving status code & parsed payload from collab-api."""
+
+    def __init__(self, status_code: int, message: str, payload: Optional[Dict] = None):
+        super().__init__(f"HTTP {status_code}: {message}")
+        self.status_code = int(status_code)
+        self.message = message
+        self.payload = payload or {}
+
+
+def get_project_lock(p_dir: Path) -> threading.Lock:
+    key = str(Path(p_dir).resolve()).lower()
+    with _PROJECT_LOCKS_GUARD:
+        lock = _PROJECT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _PROJECT_LOCKS[key] = lock
+        return lock
+
+
+def _normalize_text_eol(text: str) -> str:
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -61,7 +90,18 @@ def read_project_metadata(p_dir: Path) -> Dict:
 def write_project_metadata(p_dir: Path, meta: Dict) -> None:
     meta_file = p_dir / "metadata.json"
     meta["updated_at"] = time.time()
-    meta_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    p_dir.mkdir(parents=True, exist_ok=True)
+    tmp_file = p_dir / f".metadata.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        tmp_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        os.replace(str(tmp_file), str(meta_file))
+    except Exception:
+        try:
+            if tmp_file.exists():
+                tmp_file.unlink()
+        except Exception:
+            pass
+        raise
 
 
 def get_project_cloud_info(p_dir: Path) -> Optional[Dict]:
@@ -91,14 +131,16 @@ def collect_local_syncable_files(p_dir: Path) -> Dict[str, Dict]:
                 continue
             if not runtime_utils.is_allowed_tree_file(cur):
                 continue
+            if cur.suffix.lower() not in runtime_utils.SAFE_SYNC_EXTENSIONS:
+                continue
             rel = cur.relative_to(base).as_posix()
             try:
                 raw = cur.read_bytes()
             except Exception:
                 continue
             if cur.suffix.lower() in runtime_utils.EDITABLE_EXTENSIONS and len(raw) <= runtime_utils.MAX_EDITABLE_FILE_BYTES:
-                # Hash normalized UTF-8 text consistently with cloud collab-api
-                text = raw.decode("utf-8", errors="ignore")
+                # Normalize CRLF/CR -> LF so Windows & cloud hashes always match
+                text = _normalize_text_eol(raw.decode("utf-8", errors="ignore"))
                 out[rel] = {"kind": "text", "sha256": _sha256_bytes(text.encode("utf-8")), "path": cur}
             elif len(raw) <= 15 * 1024 * 1024:
                 out[rel] = {"kind": "binary", "sha256": _sha256_bytes(raw), "path": cur}
@@ -136,12 +178,15 @@ class CloudClient:
                 if self._try_refresh():
                     return self._request(method, path, body=body, retry_refresh=False)
             raw = e.read().decode("utf-8", errors="replace")
+            err_obj: Dict = {}
             try:
-                err_obj = json.loads(raw)
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    err_obj = parsed
                 msg = err_obj.get("error") or err_obj.get("detail") or raw
             except Exception:
                 msg = raw
-            raise RuntimeError(f"HTTP {e.code}: {msg}")
+            raise CloudAPIError(e.code, msg, payload=err_obj)
 
     def _try_refresh(self) -> bool:
         try:
@@ -190,8 +235,10 @@ class CloudClient:
     def delete_entry(self, project_id: str, path: str) -> Dict:
         return self._request("POST", f"/projects/{urllib.parse.quote(project_id)}/entries/delete", {"path": path})
 
-    def download_asset_bytes(self, project_id: str, path: str) -> bytes:
+    def download_asset_bytes(self, project_id: str, path: str) -> Optional[bytes]:
         res = self._request("GET", f"/projects/{urllib.parse.quote(project_id)}/assets?path={urllib.parse.quote(path)}&format=base64")
+        if "data_base64" not in res or res.get("data_base64") is None:
+            return None
         return base64.b64decode(res.get("data_base64") or "")
 
     def cache_pdf(self, project_id: str, source_hash: str, pdf_b64: str, synctex_b64: str, page_count: int, compile_time: float) -> Dict:
@@ -222,7 +269,7 @@ def link_project_to_cloud(p_dir: Path, cloud_client: CloudClient, title: Optiona
     synced_hashes: Dict[str, str] = {}
     for rel, info in local_files.items():
         if info["kind"] == "text":
-            text = info["path"].read_text(encoding="utf-8", errors="ignore")
+            text = _normalize_text_eol(info["path"].read_text(encoding="utf-8", errors="ignore"))
             payload_files.append({"path": rel, "kind": "text", "content_text": text})
             synced_hashes[rel] = info["sha256"]
         else:
@@ -232,22 +279,25 @@ def link_project_to_cloud(p_dir: Path, cloud_client: CloudClient, title: Optiona
 
     created = cloud_client.create_project(proj_title, p_dir.name, meta.get("doc_class", "article"), payload_files)
     proj = created.get("project") or {}
-    meta["title"] = proj_title
-    meta["cloud"] = {
+    # Re-read metadata.json right before writing so concurrent edits aren't clobbered
+    fresh_meta = read_project_metadata(p_dir)
+    fresh_meta["title"] = proj_title
+    fresh_meta["cloud"] = {
         "project_id": proj.get("id"),
         "last_revision": proj.get("cloud_revision", 1),
         "synced_hashes": synced_hashes,
         "role": "owner",
     }
-    write_project_metadata(p_dir, meta)
-    return {"success": True, "cloud": meta["cloud"], "project": proj}
+    write_project_metadata(p_dir, fresh_meta)
+    return {"success": True, "cloud": fresh_meta["cloud"], "project": proj}
 
 
 def clone_cloud_project(project_id: str, cloud_client: CloudClient, dest_root: Path) -> Dict:
     data = cloud_client.get_project(project_id)
     proj = data.get("project") or {}
-    slug = (proj.get("slug") or f"cloud_{project_id[:8]}").lower()
-    slug = "".join(c for c in slug if c.isalnum() or c == "_") or f"cloud_{project_id[:8]}"
+    slug = runtime_utils.slugify_project_name(
+        proj.get("slug") or proj.get("title") or "", fallback=f"cloud_{project_id[:8]}"
+    )
     dest_root.mkdir(parents=True, exist_ok=True)
     p_dir = dest_root / slug
     idx = 1
@@ -265,12 +315,13 @@ def clone_cloud_project(project_id: str, cloud_client: CloudClient, dest_root: P
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         if f.get("kind") == "text":
-            text = f.get("content_text") or ""
-            target.write_text(text, encoding="utf-8")
+            text = _normalize_text_eol(f.get("content_text") or "")
+            with open(target, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
             synced_hashes[rel] = f.get("sha256") or _sha256_bytes(text.encode("utf-8"))
         else:
             raw = cloud_client.download_asset_bytes(project_id, rel)
-            if raw:
+            if raw is not None:
                 target.write_bytes(raw)
                 synced_hashes[rel] = f.get("sha256") or _sha256_bytes(raw)
 
@@ -338,8 +389,15 @@ def reconcile_local_with_cloud(
         cld_changed = cld_h != base_h
 
         if cld and not loc:
-            if base_h is None or cld_changed:
+            if base_h is None:
                 to_pull.append(rel)
+            elif cld_changed:
+                if resolution == "keep_cloud":
+                    to_pull.append(rel)
+                elif resolution == "keep_local":
+                    to_delete_cloud.append(rel)
+                else:
+                    conflicts.append({"path": rel, "kind": "delete_vs_modify", "local_hash": None, "cloud_hash": cld_h})
             else:
                 to_delete_cloud.append(rel)
         elif loc and not cld:
@@ -378,78 +436,125 @@ def reconcile_local_with_cloud(
             "conflicts": conflicts,
         }
 
-    # Execute pulls
-    if to_pull:
-        proj_data = cloud_client.get_project(project_id)
-        by_path = {f["path"]: f for f in (proj_data.get("files") or []) if f.get("path")}
-        for rel in to_pull:
-            entry = by_path.get(rel)
-            if not entry:
-                continue
-            target = runtime_utils.resolve_safe_project_entry(p_dir, rel, allow_dir=False, require_allowed_ext=True)
-            if not target:
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if entry.get("kind") == "text":
-                text = entry.get("content_text") or ""
-                runtime_utils.write_text_preserving_eol(target, text)
-                synced[rel] = entry.get("sha256") or _sha256_bytes(text.encode("utf-8"))
-            else:
-                raw = cloud_client.download_asset_bytes(project_id, rel)
-                if raw:
-                    target.write_bytes(raw)
-                    synced[rel] = entry.get("sha256") or _sha256_bytes(raw)
-
-    # Execute safe local trash deletions
-    for rel in to_trash_local:
-        _move_to_local_trash(p_dir, rel)
-        synced.pop(rel, None)
-
-    # Execute pushes
-    text_items: List[Dict] = []
-    bin_items: List[Dict] = []
-    for rel in to_push:
-        info = local_map.get(rel)
-        if not info:
-            continue
-        if info["kind"] == "text":
-            text = info["path"].read_text(encoding="utf-8", errors="ignore")
-            text_items.append({"path": rel, "content_text": text})
-            synced[rel] = info["sha256"]
-        else:
-            b64 = base64.b64encode(info["path"].read_bytes()).decode("utf-8")
-            bin_items.append({"path": rel, "data_base64": b64})
-            synced[rel] = info["sha256"]
-
     last_rev = manifest.get("cloud_revision", cloud_meta.get("last_revision", 1))
-    if text_items:
-        res = cloud_client.push_snapshot(project_id, text_items, force=(resolution == "keep_local"))
-        last_rev = res.get("cloud_revision", last_rev)
-    if bin_items:
-        res = cloud_client.upload_files(project_id, bin_items)
-        last_rev = res.get("cloud_revision", last_rev)
+    role_val = manifest.get("role", cloud_meta.get("role", "owner"))
+    pulled_done: List[str] = []
+    pushed_done: List[str] = []
+    trashed_done: List[str] = []
+    deleted_cloud_done: List[str] = []
 
-    # Execute cloud deletions (only when user explicitly removed file locally)
-    for rel in to_delete_cloud:
-        res = cloud_client.delete_entry(project_id, rel)
-        last_rev = res.get("cloud_revision", last_rev)
-        synced.pop(rel, None)
+    def _persist_meta() -> None:
+        fresh = read_project_metadata(p_dir)
+        fresh["cloud"] = {
+            "project_id": project_id,
+            "last_revision": last_rev,
+            "synced_hashes": synced,
+            "role": role_val,
+        }
+        write_project_metadata(p_dir, fresh)
 
-    meta["cloud"] = {
-        "project_id": project_id,
-        "last_revision": last_rev,
-        "synced_hashes": synced,
-        "role": manifest.get("role", cloud_meta.get("role", "owner")),
-    }
-    write_project_metadata(p_dir, meta)
+    try:
+        # Execute pulls
+        if to_pull:
+            proj_data = cloud_client.get_project(project_id)
+            by_path = {f["path"]: f for f in (proj_data.get("files") or []) if f.get("path")}
+            for rel in to_pull:
+                entry = by_path.get(rel)
+                if not entry:
+                    continue
+                target = runtime_utils.resolve_safe_project_entry(p_dir, rel, allow_dir=False, require_allowed_ext=True)
+                if not target:
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if entry.get("kind") == "text":
+                    text = _normalize_text_eol(entry.get("content_text") or "")
+                    runtime_utils.write_text_preserving_eol(target, text)
+                    synced[rel] = entry.get("sha256") or _sha256_bytes(text.encode("utf-8"))
+                    pulled_done.append(rel)
+                else:
+                    raw = cloud_client.download_asset_bytes(project_id, rel)
+                    if raw is not None:
+                        target.write_bytes(raw)
+                        synced[rel] = entry.get("sha256") or _sha256_bytes(raw)
+                        pulled_done.append(rel)
+
+        # Execute safe local trash deletions
+        for rel in to_trash_local:
+            _move_to_local_trash(p_dir, rel)
+            synced.pop(rel, None)
+            trashed_done.append(rel)
+
+        # Execute pushes (only record hashes confirmed by cloud response!)
+        text_items: List[Dict] = []
+        bin_items: List[Dict] = []
+        for rel in to_push:
+            info = local_map.get(rel)
+            if not info:
+                continue
+            if info["kind"] == "text":
+                text = _normalize_text_eol(info["path"].read_text(encoding="utf-8", errors="ignore"))
+                it: Dict = {"path": rel, "content_text": text}
+                base_h = synced.get(rel)
+                if base_h and resolution != "keep_local":
+                    it["expected_sha256"] = base_h
+                text_items.append(it)
+            else:
+                b64 = base64.b64encode(info["path"].read_bytes()).decode("utf-8")
+                bin_items.append({"path": rel, "data_base64": b64})
+
+        if text_items:
+            try:
+                res = cloud_client.push_snapshot(project_id, text_items, force=(resolution == "keep_local"))
+            except CloudAPIError as ce:
+                if ce.status_code == 409:
+                    cp = ce.payload.get("path") or ""
+                    return {
+                        "status": "conflict",
+                        "cloud_revision": last_rev,
+                        "pulled": pulled_done,
+                        "pushed": pushed_done,
+                        "trashed": trashed_done,
+                        "deleted_cloud": deleted_cloud_done,
+                        "conflicts": [{"path": cp, "kind": "modify_vs_modify", "local_hash": (local_map.get(cp) or {}).get("sha256"), "cloud_hash": ce.payload.get("disk_hash")}],
+                    }
+                raise
+            last_rev = res.get("cloud_revision", last_rev)
+            for row in (res.get("updated") or []):
+                p = row.get("path")
+                h = row.get("sha256")
+                if p and h:
+                    synced[p] = h
+                    pushed_done.append(p)
+        if bin_items:
+            res = cloud_client.upload_files(project_id, bin_items)
+            last_rev = res.get("cloud_revision", last_rev)
+            for row in (res.get("saved") or []):
+                p = row.get("path")
+                h = row.get("sha256")
+                if p and h:
+                    synced[p] = h
+                    pushed_done.append(p)
+
+        # Execute cloud deletions (only when user explicitly removed file locally)
+        for rel in to_delete_cloud:
+            try:
+                res = cloud_client.delete_entry(project_id, rel)
+                last_rev = res.get("cloud_revision", last_rev)
+            except CloudAPIError as ce:
+                if ce.status_code != 404:
+                    raise
+            synced.pop(rel, None)
+            deleted_cloud_done.append(rel)
+    finally:
+        _persist_meta()
 
     return {
         "status": "synced",
         "cloud_revision": last_rev,
-        "pulled": to_pull,
-        "pushed": to_push,
-        "trashed": to_trash_local,
-        "deleted_cloud": to_delete_cloud,
+        "pulled": pulled_done,
+        "pushed": pushed_done,
+        "trashed": trashed_done,
+        "deleted_cloud": deleted_cloud_done,
         "conflicts": [],
     }
 
@@ -470,7 +575,13 @@ def sync_before_compile(p_dir: Path, cloud_client: Optional[CloudClient] = None)
         return {"ok": True, "skipped": True, "reason": str(e)}
 
 
-def push_compiled_pdf_cache(p_dir: Path, cloud_client: Optional[CloudClient] = None, compile_time: float = 0.0, page_count: int = 0) -> bool:
+def push_compiled_pdf_cache(
+    p_dir: Path,
+    cloud_client: Optional[CloudClient] = None,
+    compile_time: float = 0.0,
+    page_count: int = 0,
+    source_hash: Optional[str] = None,
+) -> bool:
     info = get_project_cloud_info(p_dir)
     if not info:
         return False
@@ -481,9 +592,19 @@ def push_compiled_pdf_cache(p_dir: Path, cloud_client: Optional[CloudClient] = N
     if not pdf_path.exists():
         return False
     try:
-        local_files = collect_local_syncable_files(p_dir)
-        source_hash = _compute_manifest_hash({k: v["sha256"] for k, v in local_files.items()})
-        pdf_b64 = base64.b64encode(pdf_path.read_bytes()).decode("utf-8")
+        pdf_bytes = pdf_path.read_bytes()
+        if page_count <= 0:
+            try:
+                import pypdfium2 as pdfium
+                doc = pdfium.PdfDocument(pdf_bytes)
+                page_count = len(doc)
+                doc.close()
+            except Exception:
+                page_count = 1
+        if not source_hash:
+            local_files = collect_local_syncable_files(p_dir)
+            source_hash = _compute_manifest_hash({k: v["sha256"] for k, v in local_files.items()})
+        pdf_b64 = base64.b64encode(pdf_bytes).decode("utf-8")
         sync_path = p_dir / "main.synctex.gz"
         sync_b64 = base64.b64encode(sync_path.read_bytes()).decode("utf-8") if sync_path.exists() else ""
         client.cache_pdf(info["project_id"], source_hash, pdf_b64, sync_b64, page_count, compile_time)

@@ -8,6 +8,7 @@ import shutil
 import zipfile
 import subprocess
 import threading
+import urllib.parse
 from pathlib import Path
 from typing import Optional, List
 from pydantic import BaseModel
@@ -68,8 +69,8 @@ def start_inactivity_watchdog():
 app = FastAPI(title="Antigravity LaTeX Studio Engine")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origin_regex=r"^(https?://(127\.0\.0\.1|localhost)(:\d+)?|null)$",
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -221,6 +222,11 @@ class CloudLinkRequest(BaseModel):
 class CloudCloneRequest(BaseModel):
     cloud_project_id: str
     workspace_dir: str = ""
+
+def _content_disposition_attachment(filename: str) -> str:
+    ascii_fb = "".join(c if 32 <= ord(c) < 127 and c not in ('"', '\\') else "_" for c in filename) or "download"
+    utf8_enc = urllib.parse.quote(filename, safe="")
+    return f'attachment; filename="{ascii_fb}"; filename*=UTF-8\'\'{utf8_enc}'
 
 def _resolve_project_dir(project_id: str) -> Optional[Path]:
     if not runtime_utils.is_valid_project_id(project_id):
@@ -400,10 +406,7 @@ def rename_project(project_id: str, req: RenameProjectRequest):
     if not new_title:
         raise HTTPException(status_code=400, detail="New project name cannot be empty")
 
-    new_slug = new_title.lower().replace(" ", "_").replace("-", "_")
-    new_slug = "".join(c for c in new_slug if c.isalnum() or c == "_").lstrip(".")
-    if not new_slug:
-        new_slug = p_dir.name
+    new_slug = runtime_utils.slugify_project_name(new_title, fallback=p_dir.name)
 
     final_id = p_dir.name
     final_dir = p_dir
@@ -546,10 +549,7 @@ def create_project(req: CreateProjectRequest):
     global last_heartbeat_time
     last_heartbeat_time = time.time()
 
-    slug = req.name.lower().strip().replace(" ", "_").replace("-", "_")
-    slug = "".join(c for c in slug if c.isalnum() or c == "_")
-    if not slug:
-        slug = f"project_{int(time.time())}"
+    slug = runtime_utils.slugify_project_name(req.name, fallback=f"project_{int(time.time())}")
 
     extra_ws = Path(req.workspace_dir) if req.workspace_dir else None
     if extra_ws and extra_ws.exists():
@@ -951,8 +951,10 @@ def serve_project_asset(project_id: str, path: str):
     media_type, _ = mimetypes.guess_type(str(target))
     is_inline = target.suffix.lower() in (runtime_utils.IMAGE_EXTENSIONS | {".pdf"})
     headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if target.suffix.lower() == ".svg":
+        headers["Content-Security-Policy"] = "sandbox"
     if not is_inline:
-        headers["Content-Disposition"] = f'attachment; filename="{target.name}"'
+        headers["Content-Disposition"] = _content_disposition_attachment(target.name)
     return FileResponse(
         path=target,
         media_type=media_type or "application/octet-stream",
@@ -1027,17 +1029,29 @@ def compile_project(req: CompileRequest):
 
     new_file_state = runtime_utils.get_file_state(target_path)
     main_tex = p_dir / "main.tex"
+    if not main_tex.exists() and target_path.suffix.lower() == ".tex":
+        main_tex = target_path
     proc, compile_time = runtime_utils.compile_tex_with_tectonic(
         TECTONIC_BIN, main_tex, p_dir, prefer_cached=True, synctex=True
     )
 
-    pdf_path = p_dir / "main.pdf"
+    pdf_path = p_dir / f"{main_tex.stem}.pdf"
     if proc.returncode == 0 and pdf_path.exists():
         pdf_base64, page_count, pdf_hash, pdf_mtime = _read_pdf_info(pdf_path)
         if cloud_sync.get_project_cloud_info(p_dir):
-            def _bg_push_cache():
-                cloud_sync.sync_before_compile(p_dir)
-                cloud_sync.push_compiled_pdf_cache(p_dir, compile_time=compile_time, page_count=page_count)
+            local_snap = cloud_sync.collect_local_syncable_files(p_dir)
+            snap_hash = cloud_sync._compute_manifest_hash({k: v["sha256"] for k, v in local_snap.items()})
+            def _bg_push_cache(proj_dir=p_dir, sh=snap_hash, ct=compile_time, pc=page_count):
+                with cloud_sync.get_project_lock(proj_dir):
+                    fresh_client = cloud_sync.CloudClient.from_saved_auth()
+                    if not fresh_client:
+                        return
+                    sres = cloud_sync.sync_before_compile(proj_dir, cloud_client=fresh_client)
+                    if sres.get("conflict"):
+                        return
+                    cloud_sync.push_compiled_pdf_cache(
+                        proj_dir, cloud_client=fresh_client, compile_time=ct, page_count=pc, source_hash=sh
+                    )
             threading.Thread(target=_bg_push_cache, daemon=True).start()
         return {
             "success": True,
@@ -1094,7 +1108,7 @@ def download_zip_stream(project_id: str):
     return StreamingResponse(
         io.BytesIO(zip_bytes),
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{p_dir.name}_overleaf.zip"'}
+        headers={"Content-Disposition": _content_disposition_attachment(f"{p_dir.name}_overleaf.zip")}
     )
 
 @app.post("/api/projects/{project_id}/export-downloads")
@@ -1181,7 +1195,6 @@ def get_cloud_session():
         "user_id": auth.get("user_id"),
         "api_base": auth.get("api_base") or cloud_sync.DEFAULT_COLLAB_API_BASE,
         "access_token": auth.get("access_token"),
-        "refresh_token": auth.get("refresh_token"),
     }
 
 @app.post("/api/cloud/session")
@@ -1193,6 +1206,8 @@ def set_cloud_session(req: CloudSessionRequest):
             session = client.signup(req.username, req.password)
         else:
             session = client.login(req.username, req.password)
+    except cloud_sync.CloudAPIError as ce:
+        raise HTTPException(status_code=ce.status_code, detail=ce.message)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
     auth = cloud_sync.save_cloud_auth(session, api_base=api_base)
@@ -1218,22 +1233,27 @@ def link_local_project_cloud(project_id: str, req: CloudLinkRequest):
     client = cloud_sync.CloudClient.from_saved_auth()
     if not client:
         raise HTTPException(status_code=401, detail="Please sign in to Cloud first")
-    existing = cloud_sync.get_project_cloud_info(p_dir)
-    if existing:
-        return {"success": True, "already_linked": True, "cloud": existing}
-    try:
-        res = cloud_sync.link_project_to_cloud(p_dir, client, title=req.title or None)
-        pdf_path = p_dir / "main.pdf"
-        if pdf_path.exists():
-            _, pc, _, _ = _read_pdf_info(pdf_path)
-            threading.Thread(
-                target=cloud_sync.push_compiled_pdf_cache,
-                args=(p_dir, client, 0.0, pc),
-                daemon=True,
-            ).start()
-        return res
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    with cloud_sync.get_project_lock(p_dir):
+        existing = cloud_sync.get_project_cloud_info(p_dir)
+        if existing:
+            return {"success": True, "already_linked": True, "cloud": existing}
+        try:
+            res = cloud_sync.link_project_to_cloud(p_dir, client, title=req.title or None)
+            pdf_path = p_dir / "main.pdf"
+            if pdf_path.exists():
+                _, pc, _, _ = _read_pdf_info(pdf_path)
+                local_snap = cloud_sync.collect_local_syncable_files(p_dir)
+                snap_hash = cloud_sync._compute_manifest_hash({k: v["sha256"] for k, v in local_snap.items()})
+                def _bg_init_cache(proj_dir=p_dir, sh=snap_hash, pages=pc):
+                    c = cloud_sync.CloudClient.from_saved_auth()
+                    if c:
+                        cloud_sync.push_compiled_pdf_cache(proj_dir, cloud_client=c, compile_time=0.0, page_count=pages, source_hash=sh)
+                threading.Thread(target=_bg_init_cache, daemon=True).start()
+            return res
+        except cloud_sync.CloudAPIError as ce:
+            raise HTTPException(status_code=ce.status_code, detail=ce.message)
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/cloud/projects/{project_id}/sync")
 def sync_local_project_cloud(project_id: str, req: CloudSyncRequest):
@@ -1244,10 +1264,13 @@ def sync_local_project_cloud(project_id: str, req: CloudSyncRequest):
     if not client:
         raise HTTPException(status_code=401, detail="Please sign in to Cloud first")
     try:
-        res = cloud_sync.reconcile_local_with_cloud(p_dir, client, resolution=req.resolution)
+        with cloud_sync.get_project_lock(p_dir):
+            res = cloud_sync.reconcile_local_with_cloud(p_dir, client, resolution=req.resolution)
         if res.get("status") == "conflict":
             return JSONResponse(status_code=409, content=res)
         return res
+    except cloud_sync.CloudAPIError as ce:
+        raise HTTPException(status_code=ce.status_code, detail=ce.message)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1262,6 +1285,8 @@ def clone_cloud_project_endpoint(req: CloudCloneRequest):
     dest_root = runtime_utils.get_default_creation_root(extra_dir=extra_ws, create=True)
     try:
         return cloud_sync.clone_cloud_project(req.cloud_project_id, client, dest_root)
+    except cloud_sync.CloudAPIError as ce:
+        raise HTTPException(status_code=ce.status_code, detail=ce.message)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
