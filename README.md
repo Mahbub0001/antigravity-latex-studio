@@ -40,6 +40,8 @@ Most local LaTeX workflows require installing gigabytes of TeX Live/MiKTeX, jugg
 ## Features
 
 - **Overleaf-Style File Tree Explorer & File Manager** — Toggle the collapsible project sidebar to browse your real folder structure (`figures/`, `sections/`, `main.tex`, `references.bib`, images, PDFs, CSV/JSON/fonts). Create/rename/delete files and folders, **upload any safe file or entire folder** into the selected folder (or **root `/`** when no folder is selected), **right-click** folders/files/empty space for quick actions, **drag-and-drop to move** files and folders inside the tree, **drag-and-drop from your PC** directly into root or any folder, preview images/PDFs in-pane with one-click `Copy \includegraphics`, and auto-sync new files/figures added by your AI agent within 3 seconds.
+- **Pointer-Anchored Smooth PDF Zoom** — `Ctrl/Cmd + Wheel` and laptop touchpad pinch zoom directly around your cursor position with zero scroll jump or flicker (synchronous scale preview + 120ms debounced crisp vector PDF.js re-render).
+- **Multi-User Collaboration (Optional Cloud Mode, $0 Free Stack)** — Sign up/in with a unique **username + password** (no Google OAuth required) and invite teammates by `@username` as **Editor** or **Viewer**. Powered by **Supabase Auth**, server-enforced RBAC, **Private Realtime channels with 120ms-debounced Yjs CRDT sync**, **offline-owner editing**, safe `.trash/` deletion sync, and a **Koyeb Free Tectonic compile worker** with SHA-256 PDF caching. Solo local Antigravity mode remains 100% offline with zero cloud requirement.
 - **Smooth Touchpad-Safe PDF Text Selection** — Includes PDF.js's `.endOfContent` guard plus whitespace/margin clamping so dragging slightly off a line or diagonally on a laptop touchpad stays locked on the cursor's line instead of snapping selection to the bottom or top of the page.
 - **Resizable Split-Screen Studio** — Drag the center divider freely (mouse, touch, or keyboard `ArrowLeft`/`ArrowRight` + `Shift` for bigger steps; double-click to reset `46% / 54%`). Automatically saves your preferred split ratio and smoothly re-fits/re-aligns both the code editor and PDF preview so pages never clip.
 - **Dual Dark / Light Theme & Accessible Studio UI** — Switch instantly between **Slate Graphite Dark** and **Paper Warmth Light** themes (zero-flash, persisted safely with `prefers-color-scheme` fallback). Redesigned with Academic TeX Teal visual hierarchy, WCAG AA+ contrast, drafting dot-grid PDF desk, full keyboard focus rings, ARIA labels, modal focus trapping, and `prefers-reduced-motion` support.
@@ -130,6 +132,27 @@ While **Google Antigravity** gets the native side panel integration, the core **
    python <PATH_TO_REPO>/skills/latex-studio/scripts/ensure_server.py
    ```
    Open the printed local URL in your browser (or launch with `launch_app.py`) to edit side-by-side while **Claude Code**, **Codex**, **Cursor**, or **OpenCode** edits and compiles your LaTeX files in real time.
+
+---
+
+## Real-Time Collaboration & Offline-Owner Setup (Vercel + Supabase + Koyeb Free)
+
+LaTeX Studio works **100% locally offline** by default. When you want Overleaf-style multi-user collaboration (even when the owner's PC is powered off):
+
+| Role | View & SyncTeX | Edit & Upload | Compile PDF | Manage Collaborators |
+| :--- | :---: | :---: | :---: | :---: |
+| **Owner** | ✅ | ✅ | ✅ | ✅ (by `@username`) |
+| **Editor** | ✅ | ✅ | ✅ | ❌ |
+| **Viewer** | ✅ | ❌ (`View Only`) | ❌ | ❌ |
+
+- **Supabase Backend:** Pre-configured project `latex-studio-collab` (Postgres + Storage + Private Realtime RLS + Edge Function `collab-api` already deployed).
+- **Vercel Web Studio:** Connect `Mahbub0001/antigravity-latex-studio` on Vercel — `vercel.json` and `public/index.html` are pre-built and ready with zero manual Vercel secrets.
+- **Koyeb Free Compile Worker (3 steps):**
+  1. Go to [app.koyeb.com](https://app.koyeb.com/) → **Create Service** → **GitHub** → select `Mahbub0001/antigravity-latex-studio`.
+  2. Set **Builder:** `Dockerfile`, **Work directory:** `compile-worker`, **Instance:** `Free`, **Port:** `8000`, **Health check:** `GET /health`, and env var `WORKER_SECRET=<random-secret>`.
+  3. Deploy, copy your Koyeb URL, and add `KOYEB_COMPILE_URL` + `WORKER_SECRET` under **Supabase → Project `latex-studio-collab` → Edge Functions → Secrets**.
+
+> Full step-by-step worker guide: [compile-worker/README.md](compile-worker/README.md)
 
 ---
 

@@ -34,4 +34,7 @@ Whenever the user asks to write, edit, format, compile, or view LaTeX documents,
    - Compiles in ~0.3-2.5s into authentic vector PDFs plus `main.synctex.gz` so double-clicking any word in the PDF jumps to and highlights the source line (`GET /api/projects/<project_name>/synctex`, with automatic offline context-matcher fallback).
 
 6. **Exports & Downloads**:
-   - PDFs and clean Overleaf-ready ZIP archives (automatically excluding `latex_studio.html`, `*.html`, `metadata.json`, `*.synctex*`, `.trash`, `.git`, and build temp files) are exported directly to the user's system Downloads folder via MCP tool `export_latex_project` or HTTP `POST <active_url>/api/projects/<project_name>/export-downloads`.
+   - PDFs and clean Overleaf-ready ZIP archives (automatically excluding `latex_studio.html`, `*.html`, `metadata.json`, `*.synctex*`, `.trash`, `.git`, and build temp files) are exported directly to your system Downloads folder via MCP tool `export_latex_project` or HTTP `POST <active_url>/api/projects/<project_name>/export-downloads`.
+
+7. **Cloud Collaboration & Safe Sync (When Project Is Shared)**:
+   - For cloud-linked projects (`metadata.json` contains `"cloud"`), `mcp_server.py` and `compile.py` run a pre-compile reconciliation check via `cloud_sync.py`. Never force-overwrite cloud conflicts silently; prompt the user to resolve in the Studio Conflict Banner. Offline/expired sessions safely continue local compilation with a non-fatal notice.
