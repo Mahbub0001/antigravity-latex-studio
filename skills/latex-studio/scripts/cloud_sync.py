@@ -19,7 +19,7 @@ DEFAULT_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_af12PJQI1fqqMl5FpWFA4w_mc8MTB
 DEFAULT_COLLAB_API_BASE = f"{DEFAULT_SUPABASE_URL}/functions/v1/collab-api"
 
 _PROJECT_LOCKS_GUARD = threading.Lock()
-_PROJECT_LOCKS: Dict[str, threading.Lock] = {}
+_PROJECT_LOCKS: Dict[str, threading.RLock] = {}
 
 
 class CloudAPIError(RuntimeError):
@@ -32,12 +32,12 @@ class CloudAPIError(RuntimeError):
         self.payload = payload or {}
 
 
-def get_project_lock(p_dir: Path) -> threading.Lock:
+def get_project_lock(p_dir: Path) -> threading.RLock:
     key = str(Path(p_dir).resolve()).lower()
     with _PROJECT_LOCKS_GUARD:
         lock = _PROJECT_LOCKS.get(key)
         if lock is None:
-            lock = threading.Lock()
+            lock = threading.RLock()
             _PROJECT_LOCKS[key] = lock
         return lock
 
@@ -230,15 +230,17 @@ class CloudClient:
         return self._request("POST", f"/projects/{urllib.parse.quote(project_id)}/files/snapshot", {"files": items, "force": force})
 
     def upload_files(self, project_id: str, items: List[Dict]) -> Dict:
-        return self._request("POST", f"/projects/{urllib.parse.quote(project_id)}/files/upload", {"files": items})
+        return self._request("POST", f"/projects/{urllib.parse.quote(project_id)}/files/upload", {"files": items, "force": False})
 
     def delete_entry(self, project_id: str, path: str) -> Dict:
         return self._request("POST", f"/projects/{urllib.parse.quote(project_id)}/entries/delete", {"path": path})
 
     def download_asset_bytes(self, project_id: str, path: str) -> Optional[bytes]:
         res = self._request("GET", f"/projects/{urllib.parse.quote(project_id)}/assets?path={urllib.parse.quote(path)}&format=base64")
+        # Explicit presence: missing key OR JSON null means "no such asset".
         if "data_base64" not in res or res.get("data_base64") is None:
             return None
+        # Present-but-empty string is a legitimate zero-byte asset.
         return base64.b64decode(res.get("data_base64") or "")
 
     def cache_pdf(self, project_id: str, source_hash: str, pdf_b64: str, synctex_b64: str, page_count: int, compile_time: float) -> Dict:
@@ -262,6 +264,11 @@ def _move_to_local_trash(p_dir: Path, rel_path: str) -> None:
 
 
 def link_project_to_cloud(p_dir: Path, cloud_client: CloudClient, title: Optional[str] = None) -> Dict:
+    # Idempotency: never create a duplicate cloud project for a folder that is
+    # already linked. Re-read metadata so concurrent callers can't both create one.
+    existing = get_project_cloud_info(p_dir)
+    if existing and existing.get("project_id"):
+        return {"success": True, "already_linked": True, "cloud": existing}
     meta = read_project_metadata(p_dir)
     proj_title = title or meta.get("title") or p_dir.name.replace("_", " ").title()
     local_files = collect_local_syncable_files(p_dir)
@@ -424,6 +431,10 @@ def reconcile_local_with_cloud(
                     to_pull.append(rel)
                 else:
                     conflicts.append({"path": rel, "kind": "modify_vs_modify", "local_hash": loc_h, "cloud_hash": cld_h})
+        else:
+            # Joint deletion: file gone on both sides -> drop stale synced hash
+            # so it is never treated as dirty or resurrected on the next sync.
+            synced.pop(rel, None)
 
     if conflicts:
         return {
@@ -500,7 +511,11 @@ def reconcile_local_with_cloud(
                 text_items.append(it)
             else:
                 b64 = base64.b64encode(info["path"].read_bytes()).decode("utf-8")
-                bin_items.append({"path": rel, "data_base64": b64})
+                it_bin: Dict = {"path": rel, "data_base64": b64}
+                base_h = synced.get(rel)
+                if base_h and resolution != "keep_local":
+                    it_bin["expected_sha256"] = base_h
+                bin_items.append(it_bin)
 
         if text_items:
             try:
@@ -528,12 +543,18 @@ def reconcile_local_with_cloud(
         if bin_items:
             res = cloud_client.upload_files(project_id, bin_items)
             last_rev = res.get("cloud_revision", last_rev)
-            for row in (res.get("saved") or []):
-                p = row.get("path")
-                h = row.get("sha256")
-                if p and h:
-                    synced[p] = h
-                    pushed_done.append(p)
+            saved_hashes = {row.get("path"): row.get("sha256") for row in (res.get("saved") or []) if row.get("path")}
+            for info_rel, info in local_map.items():
+                if info["kind"] != "binary":
+                    continue
+                if info_rel not in to_push:
+                    continue
+                if info_rel not in saved_hashes:
+                    # File was skipped/not saved -> must remain dirty.
+                    continue
+                h = saved_hashes[info_rel] or info["sha256"]
+                synced[info_rel] = h
+                pushed_done.append(info_rel)
 
         # Execute cloud deletions (only when user explicitly removed file locally)
         for rel in to_delete_cloud:

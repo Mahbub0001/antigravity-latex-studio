@@ -42,6 +42,14 @@ def render_studio_html(project_id: str = None, workspace_dir: Path = None, api_b
     else:
         runtime_utils.register_workspace_dir(ws)
 
+        # Ensure standalone server is running so local compile always works (no "Backend Offline")
+        # This starts the predictable fixed-port server if not already running
+        server_info = runtime_utils.ensure_standalone_server(extra_cwd=ws)
+        if server_info.get("url"):
+            api_base_url = server_info["url"]
+        elif not api_base_url:
+            api_base_url = runtime_utils.get_preferred_api_url()
+
         # Detect all available projects across workspace and plugin roots cleanly
         projects = runtime_utils.collect_projects_metadata(extra_dir=ws)
 
@@ -54,9 +62,6 @@ def render_studio_html(project_id: str = None, workspace_dir: Path = None, api_b
             project_id = p_dir.name
         else:
             p_dir = runtime_utils.get_default_creation_root(extra_dir=ws, create=False) / project_id
-
-        if not api_base_url:
-            api_base_url = runtime_utils.get_preferred_api_url()
 
         root_labels = []
         for p in projects:
@@ -3171,6 +3176,9 @@ __PDF_JS_CORE__
     let highlightTimer = null;
     let lastFocusedBeforeModal = null;
 
+    // Map<filename, {projectId, filename, content}> — allows concurrent dirty files
+    let pendingSnapshotMap = new Map();
+
     let currentProjectId = __CURRENT_PROJ_ID__;
     let projectsList = __PROJECTS_LIST__;
     let currentPdfBase64 = __PDF_BASE64__;
@@ -3737,38 +3745,42 @@ __PDF_JS_CORE__
       });
 
       const el = document.getElementById('latexCode');
-      el.addEventListener('input', () => {
-        if (isReadOnlyViewer()) return;
-        const val = el.value;
-        fileContents[activeFile] = val;
-        dirtyFiles[activeFile] = true;
-        clearEditorHighlight();
-        updateDirtyUI();
-        updateLineNumbers();
-        if (activeCloudProjectId && !applyingRemoteYjs) {
-          pushLocalTextToYjs(activeFile, val);
-          scheduleCloudSnapshotSave();
-        }
-        if (!conflictPaused) scheduleAutoCompile();
-      });
+      if (el) {
+        el.addEventListener('input', () => {
+          if (isReadOnlyViewer()) return;
+          const val = el.value;
+          fileContents[activeFile] = val;
+          dirtyFiles[activeFile] = true;
+          clearEditorHighlight();
+          updateDirtyUI();
+          updateLineNumbers();
+          if (activeCloudProjectId && !applyingRemoteYjs) {
+            pushLocalTextToYjs(activeFile, val);
+            scheduleCloudSnapshotSave();
+          }
+          if (!conflictPaused) scheduleAutoCompile();
+        });
+      }
 
       const pagesViewportEl = document.getElementById('pagesViewport');
-      pagesViewportEl.addEventListener('wheel', (e) => {
-        if (e.ctrlKey || e.metaKey) {
-          e.preventDefault();
-          const delta = normalizeWheelZoomDelta(e.deltaY);
-          applyZoom(currentZoom + delta, {
-            anchorClientX: e.clientX,
-            anchorClientY: e.clientY,
-            deferRender: true,
-            fromAutoFit: false,
-          });
-        }
-      }, { passive: false });
-      pagesViewportEl.addEventListener('scroll', () => {
-        if (!isProgrammaticZoomScroll) activeZoomAnchor = null;
-      }, { passive: true });
-      pagesViewportEl.addEventListener('dblclick', handlePdfDoubleClick);
+      if (pagesViewportEl) {
+        pagesViewportEl.addEventListener('wheel', (e) => {
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            const delta = normalizeWheelZoomDelta(e.deltaY);
+            applyZoom(currentZoom + delta, {
+              anchorClientX: e.clientX,
+              anchorClientY: e.clientY,
+              deferRender: true,
+              fromAutoFit: false,
+            });
+          }
+        }, { passive: false });
+        pagesViewportEl.addEventListener('scroll', () => {
+          if (!isProgrammaticZoomScroll) activeZoomAnchor = null;
+        }, { passive: true });
+        pagesViewportEl.addEventListener('dblclick', handlePdfDoubleClick);
+      }
 
       const handlePageUnload = () => {
         flushPendingCloudSnapshotKeepalive();
@@ -5890,13 +5902,18 @@ __PDF_JS_CORE__
     }
 
     function switchTab(fileName) {
-      if (activeCloudProjectId && dirtyFiles[activeFile] && !isReadOnlyViewer()) {
-        flushPendingCloudSnapshot();
+      if (activeCloudProjectId && !isReadOnlyViewer()) {
+        // Flush ALL dirty files' snapshots before switching
+        if (Object.keys(dirtyFiles).some((f) => dirtyFiles[f])) {
+          flushPendingCloudSnapshot();
+        }
       }
       activeFile = fileName;
       if (activeAssetPath) closeAssetPreview();
-      document.getElementById('currentFileNameBadge').innerText = fileName;
-      document.getElementById('latexCode').value = fileContents[fileName] || '';
+      const badge = document.getElementById('currentFileNameBadge');
+      if (badge) badge.innerText = fileName;
+      const ta = document.getElementById('latexCode');
+      if (ta) ta.value = fileContents[fileName] || '';
       clearEditorHighlight();
       updateDirtyUI();
       updateLineNumbers();
@@ -6274,11 +6291,20 @@ __PDF_JS_CORE__
         });
         try {
           if (snapPayload.length) {
+            // Include expected_sha256 for optimistic concurrency on each file
+            const snapPayloadWithHash = snapPayload.map((p) => ({
+              ...p,
+              expected_sha256: diskHashes[p.path] || "",
+            }));
             const snapRes = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/files/snapshot`, {
               method: 'POST',
-              body: JSON.stringify({ files: snapPayload }),
+              body: JSON.stringify({ files: snapPayloadWithHash }),
             });
             activeCloudRevision = snapRes.cloud_revision || activeCloudRevision;
+            // Update diskHashes from snapshot response (server returns new hashes)
+            if (snapRes.updated) {
+              for (const u of snapRes.updated) diskHashes[u.path] = u.sha256;
+            }
             Object.keys(dirtySnap).forEach((p) => {
               if (fileContents[p] === dirtySnap[p]) dirtyFiles[p] = false;
             });
@@ -6288,6 +6314,8 @@ __PDF_JS_CORE__
           if (data.success && data.pdf_base64) {
             currentPdfBase64 = data.pdf_base64;
             currentPdfHash = data.source_hash || '';
+            // Update diskHashes from compile response (server returns file_hash for main file)
+            if (data.file_hash) diskHashes[activeFile] = data.file_hash;
             await renderPdfFromBase64(currentPdfBase64, true);
             timeReadout.innerHTML = `&#10003; ${data.compile_time || 0}s${data.cached ? ' (cached)' : ''}`;
             setStatusBadge('', data.cached ? 'Cached' : 'Compiled', false);
@@ -6552,6 +6580,7 @@ __PDF_JS_CORE__
         if (data.cloud && data.cloud.project_id) {
           activeCloudProjectId = data.cloud.project_id;
           activeCloudRole = data.cloud.role || 'owner';
+          activeCloudMembers = Array.isArray(data.cloud.members) ? data.cloud.members : [];
           activeCloudRevision = data.cloud.last_revision || 1;
         } else {
           activeCloudProjectId = null;
@@ -7069,6 +7098,10 @@ __PDF_JS_CORE__
         document.getElementById('saveLocalCopyBtn').classList.toggle('hidden', !pureCloudMode || CLOUD_CONFIG.isWebMode || !backendOnline);
         document.getElementById('shareSyncNowBtn').classList.toggle('hidden', pureCloudMode);
         document.getElementById('shareStatusMsg').innerText = `Cloud Synced (rev #${activeCloudRevision || 1}) · Role: ${activeCloudRole}`;
+        // Ensure realtime channel is connected (idempotent)
+        if (cloudSession && cloudSession.access_token && !activeCloudChannel) {
+          await connectRealtimeChannel(activeCloudProjectId);
+        }
       } else {
         linked.classList.add('hidden');
         unlinked.classList.remove('hidden');
@@ -7463,9 +7496,15 @@ __PDF_JS_CORE__
         projectTree = buildTreeFromCloudFiles(data.files || []);
         fileContents = {};
         diskHashes = {};
+        // Collect yjs_state_b64 from all text files to seed Y.Doc
+        let yjsStateB64 = null;
         for (const f of textFiles) {
           fileContents[f.path] = f.content_text || '';
           diskHashes[f.path] = f.sha256 || '';
+          if (f.yjs_state_b64 && !yjsStateB64) {
+            // Use the first available yjs_state_b64 (per-doc state, same for all files)
+            yjsStateB64 = f.yjs_state_b64;
+          }
         }
         activeFile = projectFiles.includes('main.tex') ? 'main.tex' : (projectFiles[0] || 'main.tex');
         document.getElementById('studioProjectTitle').innerText = currentCloudTitle;
@@ -7488,7 +7527,8 @@ __PDF_JS_CORE__
             : '';
           document.getElementById('pagesViewport').innerHTML = `<div class="ls-pdf-msg">No cached PDF yet. Click <strong>Recompile</strong> to build via cloud compile worker.${localFastBtn}</div>`;
         }
-        await connectRealtimeChannel(cloudId);
+        // Connect realtime AFTER populating fileContents so Y.Doc is seeded correctly
+        await connectRealtimeChannel(cloudId, yjsStateB64);
         setSyncFooter(`Cloud Live (${activeCloudRole})`, false);
       } catch (err) {
         showToast('Cloud Open Failed', err.message, false);
@@ -7526,14 +7566,39 @@ __PDF_JS_CORE__
       return u8;
     }
 
-    let pendingSnapshotCtx = null;
+    // Flag for realtime availability (set by ensureRealtimeLibs)
+    let realtimeAvailable = true;
+
+    async function ensureRealtimeLibs() {
+      if (!supabaseClient && CLOUD_CONFIG.supabaseUrl && CLOUD_CONFIG.supabaseKey) {
+        try {
+          const mod = await import('https://esm.sh/@supabase/supabase-js@2.49.1');
+          supabaseClient = mod.createClient(CLOUD_CONFIG.supabaseUrl, CLOUD_CONFIG.supabaseKey);
+        } catch (e) {
+          console.warn('Supabase JS load skipped:', e);
+        }
+      }
+      if (!yjsModule) {
+        try {
+          yjsModule = await import('https://esm.sh/yjs@13.6.20');
+        } catch (e) {
+          console.warn('Yjs load skipped (falling back to snapshot sync):', e);
+        }
+      }
+      if (!supabaseClient || !yjsModule) {
+        realtimeAvailable = false;
+        showToast('Realtime Unavailable', 'Supabase/Yjs CDN blocked — using periodic snapshots only.', true);
+        const strip = document.getElementById('presenceStrip');
+        if (strip) strip.classList.add('hidden');
+      }
+    }
 
     function disconnectRealtimeChannel() {
       realtimeConnectGen += 1;
       if (yjsBroadcastTimer) { clearTimeout(yjsBroadcastTimer); yjsBroadcastTimer = null; }
       if (yjsSnapshotTimer) { clearTimeout(yjsSnapshotTimer); yjsSnapshotTimer = null; }
       yjsPendingUpdates = [];
-      pendingSnapshotCtx = null;
+      pendingSnapshotMap.clear();
       if (activeCloudChannel && supabaseClient) {
         try { supabaseClient.removeChannel(activeCloudChannel); } catch (e) {}
       }
@@ -7543,7 +7608,7 @@ __PDF_JS_CORE__
       if (strip) { strip.innerHTML = ''; strip.classList.add('hidden'); }
     }
 
-    async function connectRealtimeChannel(projectId) {
+    async function connectRealtimeChannel(projectId, yjsStateB64 = null) {
       disconnectRealtimeChannel();
       const myGen = realtimeConnectGen;
       if (!cloudSession || !cloudSession.access_token) return;
@@ -7555,12 +7620,11 @@ __PDF_JS_CORE__
         let doc = null;
         if (yjsModule) {
           doc = new yjsModule.Doc();
-          for (const fname of projectFiles) {
-            const yt = doc.getText(`file:${fname}`);
-            yt.insert(0, fileContents[fname] || '');
-          }
+          // Attach update handler BEFORE initial population so we don't leak updates
+          // but we use a flag to suppress broadcasting during initial population
+          let isInitialPopulation = true;
           doc.on('update', (update, origin) => {
-            if (origin === 'remote' || isReadOnlyViewer() || !activeCloudChannel) return;
+            if (isInitialPopulation || origin === 'remote' || isReadOnlyViewer() || !activeCloudChannel) return;
             yjsPendingUpdates.push(update);
             if (yjsBroadcastTimer) clearTimeout(yjsBroadcastTimer);
             yjsBroadcastTimer = setTimeout(() => {
@@ -7574,9 +7638,38 @@ __PDF_JS_CORE__
               });
             }, 120);
           });
+          for (const fname of projectFiles) {
+            const yt = doc.getText(`file:${fname}`);
+            yt.insert(0, fileContents[fname] || '');
+          }
+          // Apply persisted Yjs state if available (faster convergence, restores offline edits)
+          if (yjsStateB64) {
+            try {
+              yjsModule.applyUpdate(doc, b64ToUint8(yjsStateB64), 'remote');
+            } catch (e) {
+              console.warn('Failed to apply persisted yjs_state_b64:', e);
+            }
+          }
+          isInitialPopulation = false;
         }
 
         const ch = supabaseClient.channel(`collab:proj:${projectId}`, { config: { private: true, presence: { key: cloudSession.username } } });
+        // Debounced manifest fetch to refresh diskHashes after remote updates
+        let diskHashesRefreshTimer = null;
+        const scheduleDiskHashesRefresh = () => {
+          if (diskHashesRefreshTimer) clearTimeout(diskHashesRefreshTimer);
+          diskHashesRefreshTimer = setTimeout(async () => {
+            if (!activeCloudProjectId || !cloudSession) return;
+            try {
+              const manifest = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/manifest`);
+              if (manifest && manifest.files) {
+                for (const f of manifest.files) {
+                  if (f.kind === 'text' && f.sha256) diskHashes[f.path] = f.sha256;
+                }
+              }
+            } catch (e) {}
+          }, 1500);
+        };
         ch.on('broadcast', { event: 'yjs-update' }, ({ payload }) => {
           if (!payload || !payload.update || !activeYDoc || !yjsModule) return;
           if (payload.senderId === cloudSession.user_id) return;
@@ -7592,6 +7685,18 @@ __PDF_JS_CORE__
                 fileContents[fname] = nextContent;
               }
             });
+            // Immediately fetch manifest to update diskHashes (no debounce) - prevents false 409s
+            (async () => {
+              if (!activeCloudProjectId || !cloudSession) return;
+              try {
+                const manifest = await cloudFetch(`/projects/${encodeURIComponent(activeCloudProjectId)}/manifest`);
+                if (manifest && manifest.files) {
+                  for (const f of manifest.files) {
+                    if (f.kind === 'text' && f.sha256) diskHashes[f.path] = f.sha256;
+                  }
+                }
+              } catch (e) {}
+            })();
             const nextVal = fileContents[activeFile] || '';
             const ta = document.getElementById('latexCode');
             if (ta && ta.value !== nextVal) {
@@ -7628,7 +7733,16 @@ __PDF_JS_CORE__
           try {
             applyingRemoteYjs = true;
             yjsModule.applyUpdate(activeYDoc, b64ToUint8(payload.state), 'remote');
-            const nextVal = activeYDoc.getText(`file:${activeFile}`).toString();
+            const known = new Set([...(projectFiles || []), activeFile]);
+            known.forEach((fname) => {
+              const nextContent = activeYDoc.getText(`file:${fname}`).toString();
+              if (fileContents[fname] !== nextContent) {
+                fileContents[fname] = nextContent;
+              }
+              dirtyFiles[fname] = false;  // Clear dirty for ALL synced files
+            });
+            updateDirtyUI();
+            const nextVal = fileContents[activeFile] || '';
             const ta = document.getElementById('latexCode');
             if (ta && ta.value !== nextVal) {
               ta.value = nextVal;
@@ -7654,6 +7768,8 @@ __PDF_JS_CORE__
             return;
           }
           strip.classList.remove('hidden');
+          // Refresh diskHashes on reconnection (SUBSCRIBED) to prevent stale hashes -> false 409s
+          scheduleDiskHashesRefresh();
           strip.innerHTML = users.slice(0, 3).map((u) => {
             const nm = String(u.username || 'u');
             return `<span class="ls-presence-avatar" title="@${escapeHtml(nm)} (${escapeHtml(u.role || 'member')})">${escapeHtml((nm[0] || 'U').toUpperCase())}</span>`;
@@ -7669,6 +7785,16 @@ __PDF_JS_CORE__
           if (myGen !== realtimeConnectGen) return;
           if (status === 'SUBSCRIBED') {
             await ch.track({ username: cloudSession.username, role: activeCloudRole, activeFile });
+            // Drain any local updates queued before SUBSCRIBED
+            if (yjsPendingUpdates.length && yjsModule && activeCloudChannel) {
+              const merged = yjsModule.mergeUpdates(yjsPendingUpdates);
+              yjsPendingUpdates = [];
+              activeCloudChannel.send({
+                type: 'broadcast',
+                event: 'yjs-update',
+                payload: { senderId: cloudSession.user_id, update: uint8ToB64(merged) },
+              });
+            }
             ch.send({
               type: 'broadcast',
               event: 'sync-request',
@@ -7689,6 +7815,7 @@ __PDF_JS_CORE__
       const diff = computeMinimalTextDiff(prev, nextText);
       if (!diff) return;
       activeYDoc.transact(() => {
+        if (applyingRemoteYjs) return;
         if (diff.deleteCount > 0) yText.delete(diff.index, diff.deleteCount);
         if (diff.insertText.length > 0) yText.insert(diff.index, diff.insertText);
       }, 'local');
@@ -7696,51 +7823,71 @@ __PDF_JS_CORE__
 
     async function flushPendingCloudSnapshot() {
       if (yjsSnapshotTimer) { clearTimeout(yjsSnapshotTimer); yjsSnapshotTimer = null; }
-      const snap = pendingSnapshotCtx;
-      pendingSnapshotCtx = null;
-      if (!snap || !snap.projectId || snap.projectId !== activeCloudProjectId || isReadOnlyViewer()) return;
-      try {
-        const res = await cloudFetch(`/projects/${encodeURIComponent(snap.projectId)}/files/snapshot`, {
-          method: 'POST',
-          body: JSON.stringify({
-            files: [{ path: snap.filename, content_text: snap.content }],
-          }),
-        });
-        if (snap.projectId === activeCloudProjectId) {
-          activeCloudRevision = res.cloud_revision || activeCloudRevision;
-          if (fileContents[snap.filename] === snap.content) dirtyFiles[snap.filename] = false;
-          updateDirtyUI();
-          setSyncFooter(`Cloud Saved (rev #${activeCloudRevision})`, false);
+      if (!pendingSnapshotMap.size || isReadOnlyViewer()) return;
+      // Flush ALL pending snapshots (one per file)
+      for (const [filename, snap] of pendingSnapshotMap) {
+        if (!snap || !snap.projectId || snap.projectId !== activeCloudProjectId) continue;
+        // Re-read the live content: the user may have switched tabs or typed again
+        // after scheduling, so pushing a stale buffer would silently overwrite the
+        // newer edits on the server.
+        const liveContent = fileContents[snap.filename];
+        const snapPayload = {
+          path: snap.filename,
+          content_text: (liveContent !== undefined ? liveContent : snap.content),
+          // Include expected_sha256 for optimistic concurrency control
+          expected_sha256: diskHashes[snap.filename] || "",
+        };
+        try {
+          const res = await cloudFetch(`/projects/${encodeURIComponent(snap.projectId)}/files/snapshot`, {
+            method: 'POST',
+            body: JSON.stringify({ files: [snapPayload] }),
+          });
+          if (snap.projectId === activeCloudProjectId) {
+            activeCloudRevision = res.cloud_revision || activeCloudRevision;
+            if (fileContents[snap.filename] === snap.content) dirtyFiles[snap.filename] = false;
+            updateDirtyUI();
+            setSyncFooter(`Cloud Saved (rev #${activeCloudRevision})`, false);
+          }
+        } catch (e) {
+          console.warn('Cloud snapshot save warning:', e);
         }
-      } catch (e) {
-        console.warn('Cloud snapshot save warning:', e);
       }
+      pendingSnapshotMap.clear();
     }
 
     function flushPendingCloudSnapshotKeepalive() {
-      const snap = pendingSnapshotCtx;
-      if (!snap || !snap.projectId || !cloudSession || !cloudSession.access_token || isReadOnlyViewer()) return;
-      pendingSnapshotCtx = null;
-      try {
-        fetch(`${CLOUD_CONFIG.apiBase}/projects/${encodeURIComponent(snap.projectId)}/files/snapshot`, {
-          method: 'POST',
-          keepalive: true,
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${cloudSession.access_token}`,
-          },
-          body: JSON.stringify({ files: [{ path: snap.filename, content_text: snap.content }] }),
-        }).catch(() => {});
-      } catch (e) {}
+      if (!pendingSnapshotMap.size || !cloudSession || !cloudSession.access_token || isReadOnlyViewer()) return;
+      const base = getCloudApiBase();
+      if (!base) return;
+      // Flush all pending using sendBeacon (keepalive)
+      for (const [filename, snap] of pendingSnapshotMap) {
+        if (!snap || !snap.projectId) continue;
+        const keepContent = (fileContents[snap.filename] !== undefined) ? fileContents[snap.filename] : snap.content;
+        try {
+          fetch(`${base}/projects/${encodeURIComponent(snap.projectId)}/files/snapshot`, {
+            method: 'POST',
+            keepalive: true,
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${cloudSession.access_token}`,
+            },
+            body: JSON.stringify({ files: [{ path: snap.filename, content_text: keepContent }] }),
+          }).catch(() => {});
+        } catch (e) {}
+      }
+      pendingSnapshotMap.clear();
     }
 
     function scheduleCloudSnapshotSave() {
       if (!activeCloudProjectId || isReadOnlyViewer()) return;
-      pendingSnapshotCtx = {
-        projectId: activeCloudProjectId,
-        filename: activeFile,
-        content: fileContents[activeFile] || '',
-      };
+      // Track pending snapshots for ALL dirty files, not just activeFile
+      for (const fname of Object.keys(dirtyFiles).filter((k) => dirtyFiles[k])) {
+        pendingSnapshotMap.set(fname, {
+          projectId: activeCloudProjectId,
+          filename: fname,
+          content: fileContents[fname] || '',
+        });
+      }
       if (yjsSnapshotTimer) clearTimeout(yjsSnapshotTimer);
       yjsSnapshotTimer = setTimeout(() => { flushPendingCloudSnapshot(); }, 1200);
     }

@@ -69,7 +69,7 @@ def start_inactivity_watchdog():
 app = FastAPI(title="Antigravity LaTeX Studio Engine")
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"^(https?://(127\.0\.0\.1|localhost)(:\d+)?|null)$",
+    allow_origin_regex=r"^(https?://(127\.0\.0\.1|localhost)(:\d+)?)?$|^null$",
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -988,97 +988,98 @@ def compile_project(req: CompileRequest):
 
     p_dir = _resolve_project_dir(req.project_id)
     if not p_dir:
-        p_dir = runtime_utils.get_default_creation_root(create=True) / req.project_id
+        raise HTTPException(status_code=404, detail="Project not found")
     if not p_dir.exists():
-        p_dir.mkdir(parents=True, exist_ok=True)
-        (p_dir / "figures").mkdir(exist_ok=True)
+        raise HTTPException(status_code=404, detail="Project not found")
 
-    target_path = runtime_utils.resolve_safe_project_file(p_dir, req.filename)
-    if not target_path:
-        raise HTTPException(status_code=400, detail="Invalid or unsupported filename")
+    lock = cloud_sync.get_project_lock(p_dir)
+    with lock:
+        target_path = runtime_utils.resolve_safe_project_file(p_dir, req.filename)
+        if not target_path:
+            raise HTTPException(status_code=400, detail="Invalid or unsupported filename")
 
-    norm_filename = target_path.relative_to(p_dir.resolve()).as_posix()
+        norm_filename = target_path.relative_to(p_dir.resolve()).as_posix()
 
-    # Optimistic concurrency protection: prevent stale browser buffers from silently overwriting external edits!
-    if req.expected_hash and not req.force and target_path.exists():
-        disk_state = runtime_utils.get_file_state(target_path)
-        if disk_state["hash"] and disk_state["hash"] != req.expected_hash:
-            try:
-                disk_code = target_path.read_text(encoding="utf-8", errors="ignore")
-            except Exception:
-                disk_code = ""
-            pdf_base64, page_count, pdf_hash, pdf_mtime = _read_pdf_info(p_dir / "main.pdf")
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "success": False,
-                    "conflict": True,
-                    "filename": norm_filename,
-                    "disk_code": disk_code,
-                    "disk_hash": disk_state["hash"],
-                    "disk_mtime": disk_state["mtime"],
-                    "pdf_base64": pdf_base64,
-                    "page_count": page_count,
-                    "pdf_hash": pdf_hash,
-                    "pdf_mtime": pdf_mtime,
-                    "error": f"{norm_filename} was modified externally on disk. Choose whether to reload the disk version or overwrite with your edits.",
-                },
-            )
+        # Optimistic concurrency protection: prevent stale browser buffers from silently overwriting external edits!
+        if req.expected_hash and not req.force and target_path.exists():
+            disk_state = runtime_utils.get_file_state(target_path)
+            if disk_state["hash"] and disk_state["hash"] != req.expected_hash:
+                try:
+                    disk_code = target_path.read_text(encoding="utf-8", errors="ignore")
+                except Exception:
+                    disk_code = ""
+                pdf_base64, page_count, pdf_hash, pdf_mtime = _read_pdf_info(p_dir / "main.pdf")
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "success": False,
+                        "conflict": True,
+                        "filename": norm_filename,
+                        "disk_code": disk_code,
+                        "disk_hash": disk_state["hash"],
+                        "disk_mtime": disk_state["mtime"],
+                        "pdf_base64": pdf_base64,
+                        "page_count": page_count,
+                        "pdf_hash": pdf_hash,
+                        "pdf_mtime": pdf_mtime,
+                        "error": f"{norm_filename} was modified externally on disk. Choose whether to reload the disk version or overwrite with your edits.",
+                    },
+                )
 
-    runtime_utils.write_text_preserving_eol(target_path, req.code)
+        runtime_utils.write_text_preserving_eol(target_path, req.code)
 
-    new_file_state = runtime_utils.get_file_state(target_path)
-    main_tex = p_dir / "main.tex"
-    if not main_tex.exists() and target_path.suffix.lower() == ".tex":
-        main_tex = target_path
-    proc, compile_time = runtime_utils.compile_tex_with_tectonic(
-        TECTONIC_BIN, main_tex, p_dir, prefer_cached=True, synctex=True
-    )
+        new_file_state = runtime_utils.get_file_state(target_path)
+        main_tex = p_dir / "main.tex"
+        if not main_tex.exists() and target_path.suffix.lower() == ".tex":
+            main_tex = target_path
+        proc, compile_time = runtime_utils.compile_tex_with_tectonic(
+            TECTONIC_BIN, main_tex, p_dir, prefer_cached=True, synctex=True
+        )
 
-    pdf_path = p_dir / f"{main_tex.stem}.pdf"
-    if proc.returncode == 0 and pdf_path.exists():
-        pdf_base64, page_count, pdf_hash, pdf_mtime = _read_pdf_info(pdf_path)
-        if cloud_sync.get_project_cloud_info(p_dir):
-            local_snap = cloud_sync.collect_local_syncable_files(p_dir)
-            snap_hash = cloud_sync._compute_manifest_hash({k: v["sha256"] for k, v in local_snap.items()})
-            def _bg_push_cache(proj_dir=p_dir, sh=snap_hash, ct=compile_time, pc=page_count):
-                with cloud_sync.get_project_lock(proj_dir):
-                    fresh_client = cloud_sync.CloudClient.from_saved_auth()
-                    if not fresh_client:
-                        return
-                    sres = cloud_sync.sync_before_compile(proj_dir, cloud_client=fresh_client)
-                    if sres.get("conflict"):
-                        return
-                    cloud_sync.push_compiled_pdf_cache(
-                        proj_dir, cloud_client=fresh_client, compile_time=ct, page_count=pc, source_hash=sh
-                    )
-            threading.Thread(target=_bg_push_cache, daemon=True).start()
-        return {
-            "success": True,
-            "compile_time": compile_time,
-            "page_count": page_count,
-            "pdf_base64": pdf_base64,
-            "pdf_hash": pdf_hash,
-            "pdf_mtime": pdf_mtime,
-            "file_hash": new_file_state["hash"],
-            "file_mtime": new_file_state["mtime"],
-            "filename": norm_filename,
-            "stdout": proc.stdout,
-        }
-    else:
-        error_text = (proc.stderr or "") + "\n" + (proc.stdout or "")
-        error_lines = [l for l in error_text.splitlines() if "error:" in l.lower() or "fatal" in l.lower() or l.lstrip().startswith("!")]
-        if not error_lines:
-            error_lines = error_text.splitlines()[-12:]
-        return {
-            "success": False,
-            "compile_time": compile_time,
-            "file_hash": new_file_state["hash"],
-            "file_mtime": new_file_state["mtime"],
-            "filename": norm_filename,
-            "error": "\n".join(error_lines),
-            "stdout": proc.stdout,
-        }
+        pdf_path = p_dir / f"{main_tex.stem}.pdf"
+        if proc.returncode == 0 and pdf_path.exists():
+            pdf_base64, page_count, pdf_hash, pdf_mtime = _read_pdf_info(pdf_path)
+            if cloud_sync.get_project_cloud_info(p_dir):
+                local_snap = cloud_sync.collect_local_syncable_files(p_dir)
+                snap_hash = cloud_sync._compute_manifest_hash({k: v["sha256"] for k, v in local_snap.items()})
+                def _bg_push_cache(proj_dir=p_dir, sh=snap_hash, ct=compile_time, pc=page_count):
+                    with cloud_sync.get_project_lock(proj_dir):
+                        fresh_client = cloud_sync.CloudClient.from_saved_auth()
+                        if not fresh_client:
+                            return
+                        sres = cloud_sync.sync_before_compile(proj_dir, cloud_client=fresh_client)
+                        if sres.get("conflict"):
+                            return
+                        cloud_sync.push_compiled_pdf_cache(
+                            proj_dir, cloud_client=fresh_client, compile_time=ct, page_count=pc, source_hash=sh
+                        )
+                threading.Thread(target=_bg_push_cache, daemon=True).start()
+            return {
+                "success": True,
+                "compile_time": compile_time,
+                "page_count": page_count,
+                "pdf_base64": pdf_base64,
+                "pdf_hash": pdf_hash,
+                "pdf_mtime": pdf_mtime,
+                "file_hash": new_file_state["hash"],
+                "file_mtime": new_file_state["mtime"],
+                "filename": norm_filename,
+                "stdout": proc.stdout,
+            }
+        else:
+            error_text = (proc.stderr or "") + "\n" + (proc.stdout or "")
+            error_lines = [l for l in error_text.splitlines() if "error:" in l.lower() or "fatal" in l.lower() or l.lstrip().startswith("!")]
+            if not error_lines:
+                error_lines = error_text.splitlines()[-12:]
+            return {
+                "success": False,
+                "compile_time": compile_time,
+                "file_hash": new_file_state["hash"],
+                "file_mtime": new_file_state["mtime"],
+                "filename": norm_filename,
+                "error": "\n".join(error_lines),
+                "stdout": proc.stdout,
+            }
 
 # Browser-native download endpoints
 @app.get("/api/projects/{project_id}/download/pdf")
@@ -1194,7 +1195,7 @@ def get_cloud_session():
         "username": auth.get("username"),
         "user_id": auth.get("user_id"),
         "api_base": auth.get("api_base") or cloud_sync.DEFAULT_COLLAB_API_BASE,
-        "access_token": auth.get("access_token"),
+        # access_token and refresh_token are stored in localStorage; do not expose via API
     }
 
 @app.post("/api/cloud/session")
@@ -1216,6 +1217,8 @@ def set_cloud_session(req: CloudSessionRequest):
         "username": auth["username"],
         "user_id": auth["user_id"],
         "api_base": auth["api_base"],
+        # The UI needs the tokens from the local proxy login to persist its
+        # own session (localStorage); the GET endpoint intentionally omits them.
         "access_token": auth["access_token"],
         "refresh_token": auth["refresh_token"],
     }

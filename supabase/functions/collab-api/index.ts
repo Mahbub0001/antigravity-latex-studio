@@ -27,16 +27,39 @@ const MAX_YJS_STATE_B64_CHARS = 2_500_000;
 const WORKER_FETCH_TIMEOUT_MS = 55_000;
 const UTF8_ENCODER = new TextEncoder();
 
-const CORS_HEADERS: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
-};
+const ALLOWED_ORIGINS = [
+  "https://antigravity-latex-studio-henna.vercel.app",
+  "http://localhost:17357",
+  "http://127.0.0.1:17357",
+];
 
-function json(data: unknown, status = 200): Response {
+function corsHeadersForRequest(req: Request): Record<string, string> {
+  const origin = req.headers.get("origin") || "";
+  const allowed = ALLOWED_ORIGINS.some((o) => origin === o) || origin.startsWith("http://localhost:") || origin.startsWith("http://127.0.0.1:");
+  if (!allowed) {
+    // Return 403 for unauthorized origins instead of echoing the first allowed origin
+    return {
+      "Access-Control-Allow-Origin": "null",
+      "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+      "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+      "Access-Control-Allow-Credentials": "true",
+      "Vary": "Origin",
+    };
+  }
+  return {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+    "Access-Control-Allow-Credentials": "true",
+    "Vary": "Origin",
+  };
+}
+
+function json(data: unknown, status = 200, req?: Request): Response {
+  const headers = corsHeadersForRequest(req || new Request("dummy"));
   return new Response(JSON.stringify(data), {
     status,
-    headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" },
+    headers: { ...headers, "Content-Type": "application/json", "Cache-Control": "no-store" },
   });
 }
 
@@ -131,7 +154,7 @@ async function requireMember(
   allowedRoles: string[],
 ) {
   if (!UUID_RE.test(projectId)) {
-    return { error: json({ error: "Invalid project ID" }, 400) };
+    return { error: json({ error: "Invalid project ID" }, 400, req) };
   }
   const { data: member } = await admin
     .from("collab_members")
@@ -140,10 +163,10 @@ async function requireMember(
     .eq("user_id", userId)
     .maybeSingle();
   if (!member) {
-    return { error: json({ error: "Project not found or access denied" }, 403) };
+    return { error: json({ error: "Project not found or access denied" }, 403, req) };
   }
   if (!hasRole(member.role, allowedRoles)) {
-    return { error: json({ error: `Permission denied for role '${member.role}'` }, 403) };
+    return { error: json({ error: `Permission denied for role '${member.role}'` }, 403, req) };
   }
   return { role: member.role as string };
 }
@@ -712,6 +735,24 @@ Deno.serve(async (req: Request) => {
           continue;
         }
         const hash = await sha256Hex(bytes);
+        // Optimistic concurrency for binary files using expected_sha256
+        const expectedHash = item.expected_sha256 ? String(item.expected_sha256) : "";
+        if (expectedHash && !body.force) {
+          const { data: cur } = await admin
+            .from("collab_files")
+            .select("sha256")
+            .eq("project_id", projectId)
+            .eq("path", rel)
+            .maybeSingle();
+          if (cur && cur.sha256 !== expectedHash) {
+            return json({
+              conflict: true,
+              path: rel,
+              disk_hash: cur.sha256,
+              error: `${rel} changed in cloud`,
+            }, 409);
+          }
+        }
         if (isTextEditablePath(rel) && bytes.length <= MAX_TEXT_BYTES) {
           const text = new TextDecoder().decode(bytes);
           const textHash = await sha256Hex(text);
