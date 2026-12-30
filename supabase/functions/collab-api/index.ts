@@ -33,18 +33,21 @@ const ALLOWED_ORIGINS = [
   "http://127.0.0.1:17357",
 ];
 
+// Fallback headers when no request origin is available (e.g. dummy Request)
+const DEFAULT_CORS_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "null",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+  "Access-Control-Allow-Credentials": "true",
+  "Vary": "Origin",
+};
+
 function corsHeadersForRequest(req: Request): Record<string, string> {
   const origin = req.headers.get("origin") || "";
   const allowed = ALLOWED_ORIGINS.some((o) => origin === o) || origin.startsWith("http://localhost:") || origin.startsWith("http://127.0.0.1:");
   if (!allowed) {
     // Return 403 for unauthorized origins instead of echoing the first allowed origin
-    return {
-      "Access-Control-Allow-Origin": "null",
-      "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-      "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
-      "Access-Control-Allow-Credentials": "true",
-      "Vary": "Origin",
-    };
+    return { ...DEFAULT_CORS_HEADERS };
   }
   return {
     "Access-Control-Allow-Origin": origin,
@@ -154,7 +157,7 @@ async function requireMember(
   allowedRoles: string[],
 ) {
   if (!UUID_RE.test(projectId)) {
-    return { error: json({ error: "Invalid project ID" }, 400, req) };
+    return { error: json({ error: "Invalid project ID" }, 400) };
   }
   const { data: member } = await admin
     .from("collab_members")
@@ -163,10 +166,10 @@ async function requireMember(
     .eq("user_id", userId)
     .maybeSingle();
   if (!member) {
-    return { error: json({ error: "Project not found or access denied" }, 403, req) };
+    return { error: json({ error: "Project not found or access denied" }, 403) };
   }
   if (!hasRole(member.role, allowedRoles)) {
-    return { error: json({ error: `Permission denied for role '${member.role}'` }, 403, req) };
+    return { error: json({ error: `Permission denied for role '${member.role}'` }, 403) };
   }
   return { role: member.role as string };
 }
@@ -317,7 +320,7 @@ async function resolveSynctexFromB64(synctexGzB64: string, page: number, xBp: nu
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: CORS_HEADERS });
+    return new Response(null, { status: 204, headers: corsHeadersForRequest(req) });
   }
 
   const url = new URL(req.url);
@@ -954,7 +957,7 @@ Deno.serve(async (req: Request) => {
       if (row.kind === "text") {
         return new Response(row.content_text || "", {
           status: 200,
-          headers: { ...CORS_HEADERS, "Content-Type": guessMime(rel), "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" },
+          headers: { ...corsHeadersForRequest(req), "Content-Type": guessMime(rel), "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" },
         });
       }
       if (!row.storage_path) return json({ error: "Asset storage missing" }, 404);
@@ -966,7 +969,7 @@ Deno.serve(async (req: Request) => {
         return json({ path: rel, mime: guessMime(rel), data_base64: encodeBase64(bytes) });
       }
       const assetHeaders: Record<string, string> = {
-        ...CORS_HEADERS,
+        ...corsHeadersForRequest(req),
         "Content-Type": guessMime(rel),
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-store",
