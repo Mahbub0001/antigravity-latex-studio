@@ -216,22 +216,98 @@ Recompile my current LaTeX Studio project and export both the compiled PDF and c
 
 ---
 
-## Architecture
+## Architecture & Technical Specifications
+
+```
++-----------------------------------------------------------------------------------+
+|                                  USER INTERFACE                                   |
+|   Antigravity Side Panel  |  Browser View (file://)  |  Vercel Web Collaboration   |
++----------------------------------------+------------------------------------------+
+                                         |
+                                   (Fetch / WS)
+                                         |
+                  +----------------------+----------------------+
+                  |                                             |
+                  v                                             v
+    +---------------------------+                 +---------------------------+
+    |   LOCAL FASTAPI BACKEND   |                 |   SUPABASE EDGE FUNCTION  |
+    |       (Port 17358)        |                 |       ("collab-api")      |
+    +-------------+-------------+                 +-------------+-------------+
+                  |                                             |
+           (Local Tectonic)                               (Cloud Worker / DB)
+                  |                                             |
+                  v                                             v
+    +---------------------------+                 +---------------------------+
+    | Local Tectonic XeTeX Bin  |                 | Koyeb XeTeX Compile Worker|
+    | (Fast local PDF: ~0.4-1s) |                 | (Cloud PDF: SHA-256 Cache)|
+    +---------------------------+                 +---------------------------+
+```
+
+### 1. Hybrid Compilation & Synchronization Architecture
+
+LaTeX Studio features a **Local-First, Hybrid Dual-Engine Architecture**. It delivers local compile speeds (~0.4s) while allowing real-time collaboration with zero cloud dependency for solo use.
+
+- **Local Compile Strategy**: When editing locally, compilation uses the bundled/system `tectonic` XeTeX binary via `server.py`. Compilation takes **~0.3–0.8s** with no network overhead.
+- **Collaborative Sync Strategy**: When sharing a project with collaborators:
+  - Local edits sync immediately to disk and trigger background Yjs CRDT / HTTP snapshot synchronization to Supabase (`collab-api`).
+  - Other collaborators receive live updates. When a collaborator triggers recompile, their local Tectonic compiles the updated document locally, or falls back to the **Koyeb Cloud Compile Worker**.
+  - Compiled PDFs are cached on Supabase Storage (`latex-compile-cache`) indexed by source manifest SHA-256 hash to prevent redundant compilations.
+
+### 2. Local Studio Backend Resilience & Port Management
+
+- **Auto-Starting Server**: `build_ui.py` invokes `ensure_standalone_server()` before rendering, launching `server.py` on dynamic localhost ports (e.g. `17358`).
+- **Watchdog & Inactivity Management**: Includes an in-memory watchdog daemon (`inactivity_watchdog`) that prevents orphaned Python processes while giving a 10-minute startup grace window.
+- **Windows Silent Execution**: Uses `subprocess.STARTUPINFO` with `CREATE_NO_WINDOW` flags on Windows so compiling never produces annoying console flushes.
+- **CORS Null-Origin Handling**: To support local HTML execution directly from `file://` URIs (which present an `Origin: null` header), the server implements strict regex matching (`^null$`) and fallback headers, enabling seamless `file://` side panel interaction without CORS blocks.
+
+### 3. Supabase Edge Function (`collab-api`) Architecture
+
+The cloud backend is deployed as a Deno/TypeScript Supabase Edge Function (`collab-api` v12) backed by Postgres & Storage:
+
+- **Strict CORS & Origin Verification**: Validates request origins against an allowed whitelist (`antigravity-latex-studio-henna.vercel.app`, `localhost:17357`, `127.0.0.1:17357`, and `file://` null origins).
+- **Token Leak Isolation**: Public/session endpoints (`GET /auth/me`, `GET /health`) return only non-sensitive metadata (`user`, `status`, `compile_worker_configured`), stripping JWT access and refresh tokens from HTTP GET responses.
+- **Optimistic Concurrency Control**: All mutation endpoints (`/files/snapshot`, `/files/upload`) accept an optional `expected_sha256` hash. If another client has updated a file in the cloud, the Edge Function rejects the update with an `HTTP 409 Conflict`, preserving data integrity across concurrent sessions.
+- **Deno In-Memory SyncTeX Parser**: Implements an in-memory decompressed SyncTeX stream reader (`resolveSynctexFromB64`) that maps PDF click coordinates to source TeX lines in ~15ms without disk I/O.
+
+### 4. Real-Time CRDT Collaboration & Conflict Safeguards
+
+- **Yjs CRDT Synchronization**: Code editor instances synchronize over Supabase Private Realtime channels using Yjs text types with 120ms debounce.
+- **Transaction Safety**: Remote Yjs transactions are guarded with `applyingRemoteYjs` locks to prevent recursive update loops and state corruption.
+- **Initial Population Protection**: `isInitialPopulation` flags prevent initial state broadcasts from clobbering existing editor documents upon subscriber connection.
+
+---
+
+## Technical File Structure
 
 ```text
 antigravity-latex-studio/
+├── README.md                                # Project documentation & technical guide
 ├── plugin.json                              # Antigravity plugin manifest
 ├── mcp_config.json                          # MCP tool server registration
+├── vercel.json                              # Vercel deployment configuration
+├── public/index.html                        # Vercel Web Studio entrypoint
 ├── rules/AGENTS.md                          # Side-panel, disk-sync & export rules
+├── compile-worker/                          # Dockerized Koyeb XeTeX compile worker
+│   ├── Dockerfile
+│   ├── main.py
+│   └── requirements.txt
+├── supabase/
+│   ├── config.toml                          # Supabase project configuration
+│   └── functions/
+│       └── collab-api/                      # Supabase Edge Function (v12)
+│           ├── index.ts                     # Main router & business logic
+│           ├── validators.mjs               # Path, username & SHA-256 validators
+│           └── deno.json                    # Deno dependencies
 ├── sidecars/studio/
 │   ├── sidecar.json                         # Auxiliary side-panel webview config
 │   └── run_server.py                        # Sidecar entrypoint
 └── skills/latex-studio/
     ├── SKILL.md                             # Skill definition & instructions
     └── scripts/
-        ├── server.py                        # FastAPI backend (compile, SyncTeX, ZIP, 409 guard)
+        ├── server.py                        # FastAPI local backend (compile, SyncTeX, ZIP, 409 guard)
         ├── runtime_utils.py                 # Tectonic runner, SyncTeX parser, port & EOL utils
-        ├── build_ui.py                      # Self-contained HTML builder (inlined PDF.js)
+        ├── build_ui.py                      # Self-contained HTML builder (inlined PDF.js & Yjs)
+        ├── cloud_sync.py                    # Local-to-cloud sync & auth reconciliation
         ├── compile.py                       # CLI XeTeX + SyncTeX compiler
         ├── ensure_server.py                 # Standalone daemon launcher
         ├── mcp_server.py                    # MCP tools (create/list/compile/rename/delete/export)
